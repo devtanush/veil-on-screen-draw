@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationManifest>Veil.manifest</ApplicationManifest>
+    <AssemblyTitle>Veil</AssemblyTitle>
+    <Description>Screen annotation for Windows</Description>
+    <ApplicationIcon>Veil.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="tests/**/*.cs" />
+    <EmbeddedResource Include="Pen.cur" LogicalName="Veil.Pen.cur" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,179 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+
+namespace Veil;
+
+internal sealed class Overlay : Window
+{
+    private static readonly Lazy<Cursor> PenCursor = new(LoadPenCursor);
+    private readonly Drawing drawing;
+    private readonly InkSurface surface;
+    private readonly Native.Display display;
+    private bool clickThrough;
+
+    public Overlay(Native.Display display, Drawing drawing, Action<Overlay, Point, int> begin,
+        Action<Point, int> move, Action<Point, int> end)
+    {
+        this.display = display;
+        this.drawing = drawing;
+        Title = "Veil · Canvas";
+        WindowStyle = WindowStyle.None;
+        ResizeMode = ResizeMode.NoResize;
+        AllowsTransparency = true;
+        Background = Brushes.Transparent;
+        ShowInTaskbar = false;
+        ShowActivated = false;
+        Topmost = true;
+        Width = display.Bounds.Width / display.ScaleX;
+        Height = display.Bounds.Height / display.ScaleY;
+        Content = surface = new InkSurface(display.Bounds);
+        SourceInitialized += (_, _) =>
+        {
+            Native.KeepFocus(this);
+            Native.SetClickThrough(this, clickThrough);
+        };
+        DpiChanged += (_, _) => surface.UpdateTransform();
+        MouseLeftButtonDown += (_, e) =>
+        {
+            begin(this, surface.PointToScreen(e.GetPosition(surface)), e.Timestamp);
+            e.Handled = true;
+        };
+        MouseMove += (_, e) => move(surface.PointToScreen(e.GetPosition(surface)), e.Timestamp);
+        MouseLeftButtonUp += (_, e) =>
+        {
+            end(surface.PointToScreen(e.GetPosition(surface)), e.Timestamp);
+            e.Handled = true;
+        };
+
+        foreach (var stroke in drawing.Strokes) surface.Add(stroke);
+        drawing.Added += surface.Add;
+        drawing.Removed += surface.Remove;
+        drawing.PreviewChanged += surface.SetPreview;
+        Closed += (_, _) =>
+        {
+            drawing.Added -= surface.Add;
+            drawing.Removed -= surface.Remove;
+            drawing.PreviewChanged -= surface.SetPreview;
+        };
+    }
+
+    public void Reveal(Tool tool)
+    {
+        SetTool(tool);
+        var bounds = display.Bounds;
+        Native.Place(this, bounds.Left, bounds.Top, bounds.Width, bounds.Height);
+        Show();
+        Native.Place(this, bounds.Left, bounds.Top, bounds.Width, bounds.Height, raise: true);
+        surface.UpdateTransform();
+    }
+
+    public void SetTool(Tool tool)
+    {
+        clickThrough = tool == Tool.Cursor;
+        Native.SetClickThrough(this, clickThrough);
+        surface.SetDrawingInput(!clickThrough);
+        Cursor = tool switch
+        {
+            Tool.Pen => PenCursor.Value,
+            Tool.Eraser => Cursors.UpArrow,
+            Tool.Shapes => Cursors.Cross,
+            _ => null
+        };
+    }
+
+    private static Cursor LoadPenCursor()
+    {
+        try
+        {
+            using var stream = typeof(Overlay).Assembly.GetManifestResourceStream("Veil.Pen.cur");
+            return stream is null ? Cursors.Arrow : new Cursor(stream, scaleWithDpi: true);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return Cursors.Arrow;
+        }
+    }
+
+    private sealed class InkSurface : FrameworkElement
+    {
+        private static readonly Brush InputBrush = MakeInputBrush();
+        private readonly ContainerVisual committed = new();
+        private readonly DrawingVisual preview = new();
+        private readonly VisualCollection visuals;
+        private readonly List<long> ids = new();
+        private readonly Rect desktopBounds;
+        private bool drawingInput = true;
+
+        public InkSurface(Native.PixelRect bounds)
+        {
+            desktopBounds = new Rect(bounds.Left, bounds.Top, bounds.Width, bounds.Height);
+            ClipToBounds = true;
+            visuals = new VisualCollection(this) { committed, preview };
+        }
+
+        protected override int VisualChildrenCount => visuals.Count;
+        protected override Visual GetVisualChild(int index) => visuals[index];
+
+        protected override void OnRender(DrawingContext context)
+        {
+            if (drawingInput) context.DrawRectangle(InputBrush, null, new Rect(RenderSize));
+        }
+
+        public void SetDrawingInput(bool enabled)
+        {
+            if (enabled == drawingInput) return;
+            drawingInput = enabled;
+            IsHitTestVisible = enabled;
+            InvalidateVisual();
+        }
+
+        public void UpdateTransform()
+        {
+            if (PresentationSource.FromVisual(this) is not HwndSource source) return;
+            var origin = Native.ClientOrigin(source.Handle);
+            var transform = source.CompositionTarget!.TransformFromDevice;
+            transform.OffsetX = -origin.X * transform.M11;
+            transform.OffsetY = -origin.Y * transform.M22;
+            var matrix = new MatrixTransform(transform);
+            matrix.Freeze();
+            committed.Transform = matrix;
+            preview.Transform = matrix;
+        }
+
+        public void Add(Stroke stroke)
+        {
+            if (!desktopBounds.IntersectsWith(stroke.Bounds)) return;
+            var visual = new DrawingVisual();
+            using (var context = visual.RenderOpen()) context.DrawGeometry(null, stroke.Pen, stroke.Geometry);
+            var index = ~ids.BinarySearch(stroke.Id);
+            ids.Insert(index, stroke.Id);
+            committed.Children.Insert(index, visual);
+        }
+
+        public void Remove(Stroke stroke)
+        {
+            var index = ids.BinarySearch(stroke.Id);
+            if (index < 0) return;
+            ids.RemoveAt(index);
+            committed.Children.RemoveAt(index);
+        }
+
+        public void SetPreview(Stroke? stroke)
+        {
+            using var context = preview.RenderOpen();
+            if (stroke is not null && desktopBounds.IntersectsWith(stroke.Bounds))
+                context.DrawGeometry(null, stroke.Pen, stroke.Geometry);
+        }
+
+        private static Brush MakeInputBrush()
+        {
+            // Layered windows pass hit tests through pixels with zero alpha.
+            var brush = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0));
+            brush.Freeze();
+            return brush;
+        }
+    }
+}
