@@ -43,6 +43,8 @@ internal sealed class App : Application
     [STAThread]
     public static void Main()
     {
+        // Use Windows Ink packets on Windows 11 instead of the legacy WPF tablet stack.
+        AppContext.SetSwitch("Switch.System.Windows.Input.Stylus.EnablePointerSupport", true);
         using var instance = new Mutex(true, @"Local\Veil.ScreenDrawing", out var first);
         if (!first) return;
         new App { ShutdownMode = ShutdownMode.OnExplicitShutdown }.Run();
@@ -183,7 +185,7 @@ internal sealed class App : Application
         if (overlays.Count == 0)
         {
             foreach (var display in displays)
-                overlays.Add(new Overlay(display, drawing, BeginGesture, MoveGesture, EndGesture));
+                overlays.Add(new Overlay(display, drawing, BeginGesture, MoveGesture, EndGesture, UpdateTabletGesture));
         }
         foreach (var overlay in overlays) overlay.Reveal(tool);
     }
@@ -279,12 +281,12 @@ internal sealed class App : Application
         foreach (var overlay in overlays) overlay.SetTool(next);
     }
 
-    private void BeginGesture(Overlay overlay, Point point, int timestamp, bool usesStylus)
+    private bool BeginGesture(Overlay overlay, Point point, int timestamp, bool usesStylus)
     {
-        if (!active || tool == Tool.Cursor || dragOffset is not null) return;
+        if (!active || tool == Tool.Cursor || dragOffset is not null) return false;
         var dismiss = openMenu?.IsOpen == true;
         openMenu?.SetCurrentValue(ContextMenu.IsOpenProperty, false);
-        if (dismiss) return;
+        if (dismiss) return false;
         toolbar.CloseOptions();
         FinishGesture();
         gestureWindow = overlay;
@@ -292,8 +294,24 @@ internal sealed class App : Application
         pointerHistory.Start(point, timestamp);
         drawing.Begin(point, tool, shape, Ui.Inks[preferences.PenColor].Color,
             preferences.PenWidth, System.Windows.Media.VisualTreeHelper.GetDpi(overlay).DpiScaleX, arcDegrees);
-        overlay.CaptureMouse();
-        pointerTimer.Start();
+        if (!usesStylus)
+        {
+            overlay.CaptureMouse();
+            pointerTimer.Start();
+        }
+        return true;
+    }
+
+    private void UpdateTabletGesture(Overlay overlay, ReadOnlySpan<Point> history, Point tip, bool complete)
+    {
+        if (!gestureUsesStylus || gestureWindow != overlay || !drawing.IsDrawing) return;
+        if (tool == Tool.Pen) drawing.MovePen(history, tip, complete);
+        else
+        {
+            foreach (var sample in history) drawing.Move(sample);
+            drawing.Move(tip, complete);
+        }
+        if (complete) FinishGesture();
     }
 
     private void MoveGesture(Point point, int timestamp)
@@ -324,11 +342,13 @@ internal sealed class App : Application
     private void FinishGesture()
     {
         drawing.Finish();
-        if (gestureWindow?.IsMouseCaptured == true) gestureWindow.ReleaseMouseCapture();
-        if (gestureWindow is not null && toolbar.IsVisible) Native.KeepAbove(toolbar, overlays);
+        var overlay = gestureWindow;
         gestureWindow = null;
         unconfirmedRelease = null;
         gestureUsesStylus = false;
+        overlay?.ReleaseTablet();
+        if (overlay?.IsMouseCaptured == true) overlay.ReleaseMouseCapture();
+        if (overlay is not null && toolbar.IsVisible) Native.KeepAbove(toolbar, overlays);
         if (dragOffset is null) pointerTimer.Stop();
     }
 

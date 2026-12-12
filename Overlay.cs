@@ -17,10 +17,11 @@ internal sealed class Overlay : Window
     private readonly Drawing drawing;
     private readonly InkSurface surface;
     private readonly Native.Display display;
+    private readonly TabletInput tablet;
     private bool clickThrough;
 
-    public Overlay(Native.Display display, Drawing drawing, Action<Overlay, Point, int, bool> begin,
-        Action<Point, int> move, Action<Point, int> end)
+    public Overlay(Native.Display display, Drawing drawing, Func<Overlay, Point, int, bool, bool> begin,
+        Action<Point, int> move, Action<Point, int> end, TabletSamples updateTablet)
     {
         this.display = display;
         this.drawing = drawing;
@@ -35,6 +36,7 @@ internal sealed class Overlay : Window
         Width = display.Bounds.Width / display.ScaleX;
         Height = display.Bounds.Height / display.ScaleY;
         Content = surface = new InkSurface(display.Bounds);
+        tablet = new TabletInput(this, surface, begin, updateTablet);
         Stylus.SetIsPressAndHoldEnabled(this, false);
         Stylus.SetIsFlicksEnabled(this, false);
         SourceInitialized += (_, _) =>
@@ -46,18 +48,18 @@ internal sealed class Overlay : Window
         DpiChanged += (_, _) => surface.UpdateTransform();
         MouseLeftButtonDown += (_, e) =>
         {
-            if (!IsPromoted(e)) return;
+            if (tablet.OwnsContact || !IsPromoted(e)) return;
             begin(this, surface.PointToScreen(e.GetPosition(surface)), e.Timestamp, true);
             e.Handled = true;
         };
         MouseMove += (_, e) =>
         {
-            if (IsPromoted(e) && e.LeftButton == MouseButtonState.Pressed)
+            if (!tablet.OwnsContact && IsPromoted(e) && e.LeftButton == MouseButtonState.Pressed)
                 move(surface.PointToScreen(e.GetPosition(surface)), e.Timestamp);
         };
         MouseLeftButtonUp += (_, e) =>
         {
-            if (!IsPromoted(e)) return;
+            if (tablet.OwnsContact || !IsPromoted(e)) return;
             end(surface.PointToScreen(e.GetPosition(surface)), e.Timestamp);
             e.Handled = true;
         };
@@ -75,7 +77,13 @@ internal sealed class Overlay : Window
 
         nint CanvasMouseMessage(nint window, int message, nint flags, nint position, ref bool handled)
         {
-            if (clickThrough || Native.IsPromotedPointerMessage) return 0;
+            if (clickThrough) return 0;
+            if (tablet.HandlePointer(message, flags))
+            {
+                handled = true;
+                return 0;
+            }
+            if (tablet.OwnsContact || Native.IsPromotedPointerMessage) return 0;
             // Button packets carry coordinates even when Windows coalesces every move in a quick stroke.
             switch (message)
             {
@@ -95,7 +103,10 @@ internal sealed class Overlay : Window
     }
 
     private static bool IsPromoted(MouseEventArgs e) =>
-        e.StylusDevice is not null || Native.IsPromotedPointerMessage;
+        e.StylusDevice?.TabletDevice.Type != TabletDeviceType.Stylus
+            && (e.StylusDevice is not null || Native.IsPromotedPointerMessage);
+
+    public void ReleaseTablet() => tablet.Release();
 
     public void Reveal(Tool tool)
     {
