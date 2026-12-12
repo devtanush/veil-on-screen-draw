@@ -130,10 +130,12 @@ internal sealed class Drawing
         // Balance by spacing so closely spaced mouse packets do not pull the stroke backward.
         var chordPoint = before + (after - before) * (incomingLength / (incomingLength + outgoingLength));
         var turnCosine = Vector.Multiply(incoming, outgoing) / (incomingLength * outgoingLength);
-        var weight = shortestLeg >= 3.5 * scale && turnCosine < 0.2 ? 0.12 : 0.35;
+        var opening = points.Count == 2;
+        var sharpTurn = shortestLeg >= 3.5 * scale && turnCosine < 0.2;
+        var weight = sharpTurn ? 0.12 : opening ? 0.35 : 0.47;
         var offset = (chordPoint - sample) * weight;
         var distance = offset.Length;
-        var limit = Math.Min(0.7 * scale, shortestLeg * 0.42);
+        var limit = Math.Min((opening || sharpTurn ? 0.7 : 1.1) * scale, shortestLeg * 0.42);
         if (distance > limit) offset *= limit / distance;
         return sample + offset;
     }
