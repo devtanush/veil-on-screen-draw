@@ -30,6 +30,8 @@ internal sealed class App : Application
     private SettingsWindow? settings;
     private ContextMenu? openMenu;
     private Overlay? gestureWindow;
+    private (Point Position, int Time)? unconfirmedRelease;
+    private bool gestureUsesStylus;
     private Native.PixelPoint? dragOffset;
     private Tool tool = Tool.Pen;
     private Tool lastDrawingTool = Tool.Pen;
@@ -277,7 +279,7 @@ internal sealed class App : Application
         foreach (var overlay in overlays) overlay.SetTool(next);
     }
 
-    private void BeginGesture(Overlay overlay, Point point, int timestamp)
+    private void BeginGesture(Overlay overlay, Point point, int timestamp, bool usesStylus)
     {
         if (!active || tool == Tool.Cursor || dragOffset is not null) return;
         var dismiss = openMenu?.IsOpen == true;
@@ -286,6 +288,7 @@ internal sealed class App : Application
         toolbar.CloseOptions();
         FinishGesture();
         gestureWindow = overlay;
+        gestureUsesStylus = usesStylus;
         pointerHistory.Start(point, timestamp);
         drawing.Begin(point, tool, shape, Ui.Inks[preferences.PenColor].Color,
             preferences.PenWidth, System.Windows.Media.VisualTreeHelper.GetDpi(overlay).DpiScaleX, arcDegrees);
@@ -298,8 +301,9 @@ internal sealed class App : Application
         if (!drawing.IsDrawing) return;
         if (tool == Tool.Pen)
         {
-            if (pointerHistory.IsCurrent(timestamp))
+            if (!gestureUsesStylus && pointerHistory.IsCurrent(timestamp))
                 drawing.MovePen(pointerHistory.Read(point, timestamp), point, final: false);
+            else if (gestureUsesStylus) drawing.Move(point);
         }
         else drawing.Move(point);
     }
@@ -309,8 +313,9 @@ internal sealed class App : Application
         if (!drawing.IsDrawing) return;
         if (tool == Tool.Pen)
         {
-            if (pointerHistory.IsCurrent(timestamp))
+            if (!gestureUsesStylus && pointerHistory.IsCurrent(timestamp))
                 drawing.MovePen(pointerHistory.Read(point, timestamp), point, final: true);
+            else drawing.Move(point, final: true);
         }
         else drawing.Move(point, final: true);
         FinishGesture();
@@ -322,6 +327,8 @@ internal sealed class App : Application
         if (gestureWindow?.IsMouseCaptured == true) gestureWindow.ReleaseMouseCapture();
         if (gestureWindow is not null && toolbar.IsVisible) Native.KeepAbove(toolbar, overlays);
         gestureWindow = null;
+        unconfirmedRelease = null;
+        gestureUsesStylus = false;
         if (dragOffset is null) pointerTimer.Stop();
     }
 
@@ -354,17 +361,23 @@ internal sealed class App : Application
             if (!Native.LeftButtonDown) FinishDrag();
             return;
         }
-        if (gestureWindow is null) return;
+        if (gestureWindow is null || gestureUsesStylus) return;
+        var now = Environment.TickCount;
         if (!Native.LeftButtonDown)
         {
-            EndGesture(cursor.ToPoint(), Environment.TickCount);
+            // Let the queued button-up packet supply the actual endpoint before polling takes over.
+            unconfirmedRelease ??= (cursor.ToPoint(), now);
+            var release = unconfirmedRelease.Value;
+            if (unchecked(now - release.Time) >= 36)
+                EndGesture(release.Position, release.Time);
             return;
         }
+        unconfirmedRelease = null;
         var bounds = Native.Bounds(gestureWindow);
         // Win32 can restrict a non-foreground window's capture to its own bounds.
         if (!gestureWindow.IsMouseCaptured || cursor.X < bounds.Left || cursor.X >= bounds.Right
             || cursor.Y < bounds.Top || cursor.Y >= bounds.Bottom)
-            MoveGesture(cursor.ToPoint(), Environment.TickCount);
+            MoveGesture(cursor.ToPoint(), now);
     }
 
     private void Clear()

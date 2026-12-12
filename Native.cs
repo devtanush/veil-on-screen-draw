@@ -59,6 +59,8 @@ internal static class Native
     [DllImport("user32.dll")] private static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(nint window, out PixelRect rect);
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out PixelPoint point);
+    [DllImport("user32.dll")] internal static extern int GetMessageTime();
+    [DllImport("user32.dll")] private static extern nint GetMessageExtraInfo();
     [DllImport("user32.dll")] private static extern bool ClientToScreen(nint window, ref PixelPoint point);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll", SetLastError = true)] internal static extern bool RegisterHotKey(nint window, int id, uint modifiers, uint key);
@@ -93,6 +95,17 @@ internal static class Native
     {
         GetCursorPos(out var point);
         return point;
+    }
+
+    internal static bool IsPromotedPointerMessage =>
+        (GetMessageExtraInfo().ToInt64() & 0xFFFFFF00L) == 0xFF515700L;
+
+    internal static Point MouseMessagePosition(nint window, nint coordinates)
+    {
+        var packed = coordinates.ToInt64();
+        var point = new PixelPoint(unchecked((short)packed), unchecked((short)(packed >> 16)));
+        ClientToScreen(window, ref point);
+        return point.ToPoint();
     }
 
     internal static bool LeftButtonDown => (GetAsyncKeyState(1) & 0x8000) != 0;

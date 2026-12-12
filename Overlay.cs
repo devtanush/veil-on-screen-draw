@@ -8,13 +8,18 @@ namespace Veil;
 
 internal sealed class Overlay : Window
 {
+    private const int MouseMoveMessage = 0x0200;
+    private const int LeftDownMessage = 0x0201;
+    private const int LeftUpMessage = 0x0202;
+    private const int LeftDoubleClickMessage = 0x0203;
+    private const int LeftButtonFlag = 0x0001;
     private static readonly Lazy<Cursor> PenCursor = new(LoadPenCursor);
     private readonly Drawing drawing;
     private readonly InkSurface surface;
     private readonly Native.Display display;
     private bool clickThrough;
 
-    public Overlay(Native.Display display, Drawing drawing, Action<Overlay, Point, int> begin,
+    public Overlay(Native.Display display, Drawing drawing, Action<Overlay, Point, int, bool> begin,
         Action<Point, int> move, Action<Point, int> end)
     {
         this.display = display;
@@ -30,20 +35,29 @@ internal sealed class Overlay : Window
         Width = display.Bounds.Width / display.ScaleX;
         Height = display.Bounds.Height / display.ScaleY;
         Content = surface = new InkSurface(display.Bounds);
+        Stylus.SetIsPressAndHoldEnabled(this, false);
+        Stylus.SetIsFlicksEnabled(this, false);
         SourceInitialized += (_, _) =>
         {
             Native.KeepFocus(this);
             Native.SetClickThrough(this, clickThrough);
+            HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)?.AddHook(CanvasMouseMessage);
         };
         DpiChanged += (_, _) => surface.UpdateTransform();
         MouseLeftButtonDown += (_, e) =>
         {
-            begin(this, surface.PointToScreen(e.GetPosition(surface)), e.Timestamp);
+            if (!IsPromoted(e)) return;
+            begin(this, surface.PointToScreen(e.GetPosition(surface)), e.Timestamp, true);
             e.Handled = true;
         };
-        MouseMove += (_, e) => move(surface.PointToScreen(e.GetPosition(surface)), e.Timestamp);
+        MouseMove += (_, e) =>
+        {
+            if (IsPromoted(e) && e.LeftButton == MouseButtonState.Pressed)
+                move(surface.PointToScreen(e.GetPosition(surface)), e.Timestamp);
+        };
         MouseLeftButtonUp += (_, e) =>
         {
+            if (!IsPromoted(e)) return;
             end(surface.PointToScreen(e.GetPosition(surface)), e.Timestamp);
             e.Handled = true;
         };
@@ -58,7 +72,30 @@ internal sealed class Overlay : Window
             drawing.Removed -= surface.Remove;
             drawing.PreviewChanged -= surface.SetPreview;
         };
+
+        nint CanvasMouseMessage(nint window, int message, nint flags, nint position, ref bool handled)
+        {
+            if (clickThrough || Native.IsPromotedPointerMessage) return 0;
+            // Button packets carry coordinates even when Windows coalesces every move in a quick stroke.
+            switch (message)
+            {
+                case LeftDownMessage:
+                case LeftDoubleClickMessage:
+                    begin(this, Native.MouseMessagePosition(window, position), Native.GetMessageTime(), false);
+                    break;
+                case MouseMoveMessage when (flags.ToInt64() & LeftButtonFlag) != 0:
+                    move(Native.MouseMessagePosition(window, position), Native.GetMessageTime());
+                    break;
+                case LeftUpMessage:
+                    end(Native.MouseMessagePosition(window, position), Native.GetMessageTime());
+                    break;
+            }
+            return 0;
+        }
     }
+
+    private static bool IsPromoted(MouseEventArgs e) =>
+        e.StylusDevice is not null || Native.IsPromotedPointerMessage;
 
     public void Reveal(Tool tool)
     {

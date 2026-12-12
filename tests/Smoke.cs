@@ -20,6 +20,9 @@ internal static class Smoke
     [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out CursorPoint point);
     [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(CursorPoint point);
+    [DllImport("user32.dll")] private static extern bool ScreenToClient(IntPtr window, ref CursorPoint point);
+    [DllImport("user32.dll", EntryPoint = "PostMessageW")]
+    private static extern bool PostMessage(IntPtr window, uint message, IntPtr flags, IntPtr position);
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr window);
     [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
     [DllImport("user32.dll")] private static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
@@ -133,6 +136,19 @@ internal static class Smoke
             var start = At(20, 40);
             var end = At(190, 40);
             var middle = At(100, 40);
+
+            // Exercise both strokes even if the input queue omits every intermediate mouse move.
+            var quickStart = At(42, 64);
+            var canvas = WindowFromPoint(new CursorPoint { X = quickStart.X, Y = quickStart.Y });
+            PostStroke(canvas, quickStart, At(75, 64), 0x0201);
+            PostStroke(canvas, At(42, 74), At(75, 74), 0x0203);
+            Eventually(() => IsInk(At(58, 64)) && IsInk(At(58, 74)) && !IsInk(At(58, 69)),
+                "two rapid strokes draw an equals sign even without any move packets");
+            Chord(0x11, 0x5A);
+            Eventually(() => IsInk(At(58, 64)) && !IsInk(At(58, 74)), "either short stroke can be undone independently");
+            Chord(0x11, 0x5A);
+            Eventually(() => !IsInk(At(58, 64)), "both short strokes can be undone");
+
             Drag(start, end);
             Eventually(() => IsInk(middle), "pen renders a freehand stroke");
             Check(clicks == 1, "active canvas intercepts mouse clicks");
@@ -422,6 +438,22 @@ internal static class Smoke
 
     private static void Click(Point point) => MouseClick(point, 0x0002, 0x0004);
     private static void RightClick(Point point) => MouseClick(point, 0x0008, 0x0010);
+
+    private static void PostStroke(IntPtr canvas, Point start, Point end, uint downMessage)
+    {
+        Send(downMessage, start, 1);
+        Send(0x0202, end, 0);
+
+        void Send(uint message, Point point, int flags)
+        {
+            var client = new CursorPoint { X = point.X, Y = point.Y };
+            if (!ScreenToClient(canvas, ref client))
+                throw new InvalidOperationException("The test point could not be mapped to the canvas.");
+            var coordinates = unchecked((ushort)client.X | (ushort)client.Y << 16);
+            if (!PostMessage(canvas, message, new IntPtr(flags), new IntPtr(coordinates)))
+                throw new InvalidOperationException("The test packet could not be queued.");
+        }
+    }
 
     private static void MouseClick(Point point, uint down, uint up)
     {
