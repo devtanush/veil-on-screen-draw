@@ -16,6 +16,7 @@ Run `Veil.exe` on Windows 11 x64. The download includes the .NET 8 Desktop Runti
 | Exit drawing mode | **Esc** while drawing, or **Ctrl+Shift+D** from any tool |
 | Pen | Select the pen. Click it again for color and stroke width. |
 | Eraser | Sweep across a mark to remove the whole stroke or shape. |
+| Lasso | Loop around whole marks, then press **Delete** or click the trash icon to remove them together. Press **Esc** to cancel the selection. |
 | Shapes | Choose a shape from Basics, Triangles, Polygons, Circles, or Solids. Drag on the canvas to draw it. |
 | Cursor | Switch to the pointer icon to click, scroll, and type in other apps while the ink stays visible. |
 | Erase all | Click the trash icon. Use Undo to restore the cleared drawings. |

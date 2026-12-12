@@ -13,6 +13,7 @@ internal sealed class App : Application
     private const int EscapeKey = 2;
     private const int UndoKey = 3;
     private const int RedoKey = 4;
+    private const int DeleteKey = 5;
     private const uint NoRepeat = 0x4000;
     private const int Margin = 13;
 
@@ -64,6 +65,7 @@ internal sealed class App : Application
         displayTimer.Tick += (_, _) => RefreshDisplays();
         displays = Native.Displays();
         MakeControls();
+        drawing.SelectionChanged += SelectionChanged;
         PlacePill();
     }
 
@@ -103,7 +105,8 @@ internal sealed class App : Application
         pill = new Pill(ui, PillHint(), Toggle, () => CreateMenu(false));
         toolbar = new Toolbar(ui, preferences, SelectTool, value => shape = value,
             () => tool, () => shape, () => arcDegrees, value => arcDegrees = value,
-            Clear, BeginDrag, () => CreateMenu(true));
+            Clear, DeleteSelection, BeginDrag, () => CreateMenu(true));
+        toolbar.SetSelection(tool, drawing.Selection.Count != 0);
     }
 
     private string PillHint() => toggleRegistered
@@ -118,9 +121,10 @@ internal sealed class App : Application
             switch (wParam.ToInt32())
             {
                 case ToggleKey: Toggle(); break;
-                case EscapeKey when active && tool != Tool.Cursor: Disable(); break;
+                case EscapeKey when active && tool != Tool.Cursor: HandleEscape(); break;
                 case UndoKey when active && tool != Tool.Cursor: Undo(); break;
                 case RedoKey when active && tool != Tool.Cursor: Redo(); break;
+                case DeleteKey when active && tool == Tool.Lasso: DeleteSelection(); break;
             }
         }
         if (message is Native.DisplayChanged or Native.SettingChanged or Native.DpiChanged)
@@ -156,6 +160,7 @@ internal sealed class App : Application
     private void Disable()
     {
         FinishGesture();
+        drawing.ClearSelection();
         FinishDrag();
         active = false;
         UnregisterDrawingKeys();
@@ -178,6 +183,24 @@ internal sealed class App : Application
         Native.UnregisterHotKey(messages.Handle, EscapeKey);
         Native.UnregisterHotKey(messages.Handle, UndoKey);
         Native.UnregisterHotKey(messages.Handle, RedoKey);
+        Native.UnregisterHotKey(messages.Handle, DeleteKey);
+    }
+
+    private void SelectionChanged(IReadOnlyList<Stroke> selected)
+    {
+        if (selected.Count == 0) Native.UnregisterHotKey(messages.Handle, DeleteKey);
+        else Register(DeleteKey, new Shortcut(0, 0x2E));
+        toolbar.SetSelection(tool, selected.Count != 0);
+    }
+
+    private void HandleEscape()
+    {
+        if (tool == Tool.Lasso && (drawing.IsDrawing || drawing.Selection.Count != 0))
+        {
+            FinishGesture();
+            drawing.ClearSelection();
+        }
+        else Disable();
     }
 
     private void ShowOverlays()
@@ -272,12 +295,13 @@ internal sealed class App : Application
         FinishGesture();
         if (tool != next)
         {
+            drawing.ClearSelection();
             if (next == Tool.Cursor) UnregisterDrawingKeys();
             else if (tool == Tool.Cursor) RegisterDrawingKeys();
         }
         tool = next;
         if (next != Tool.Cursor) lastDrawingTool = next;
-        toolbar.SetSelection(next);
+        toolbar.SetSelection(next, drawing.Selection.Count != 0);
         foreach (var overlay in overlays) overlay.SetTool(next);
     }
 
@@ -305,22 +329,22 @@ internal sealed class App : Application
     private void UpdateTabletGesture(Overlay overlay, ReadOnlySpan<Point> history, Point tip, bool complete)
     {
         if (!gestureUsesStylus || gestureWindow != overlay || !drawing.IsDrawing) return;
-        if (tool == Tool.Pen) drawing.MovePen(history, tip, complete);
+        if (tool is Tool.Pen or Tool.Lasso) MoveInk(history, tip, complete);
         else
         {
             foreach (var sample in history) drawing.Move(sample);
             drawing.Move(tip, complete);
         }
-        if (complete) FinishGesture();
+        if (complete) FinishGesture(completeLasso: true);
     }
 
     private void MoveGesture(Point point, int timestamp)
     {
         if (!drawing.IsDrawing) return;
-        if (tool == Tool.Pen)
+        if (tool is Tool.Pen or Tool.Lasso)
         {
             if (!gestureUsesStylus && pointerHistory.IsCurrent(timestamp))
-                drawing.MovePen(pointerHistory.Read(point, timestamp), point, final: false);
+                MoveInk(pointerHistory.Read(point, timestamp), point, final: false);
             else if (gestureUsesStylus) drawing.Move(point);
         }
         else drawing.Move(point);
@@ -329,19 +353,25 @@ internal sealed class App : Application
     private void EndGesture(Point point, int timestamp)
     {
         if (!drawing.IsDrawing) return;
-        if (tool == Tool.Pen)
+        if (tool is Tool.Pen or Tool.Lasso)
         {
             if (!gestureUsesStylus && pointerHistory.IsCurrent(timestamp))
-                drawing.MovePen(pointerHistory.Read(point, timestamp), point, final: true);
+                MoveInk(pointerHistory.Read(point, timestamp), point, final: true);
             else drawing.Move(point, final: true);
         }
         else drawing.Move(point, final: true);
-        FinishGesture();
+        FinishGesture(completeLasso: true);
     }
 
-    private void FinishGesture()
+    private void MoveInk(ReadOnlySpan<Point> history, Point tip, bool final)
     {
-        drawing.Finish();
+        if (tool == Tool.Lasso) drawing.MoveLasso(history, tip, final);
+        else drawing.MovePen(history, tip, final);
+    }
+
+    private void FinishGesture(bool completeLasso = false)
+    {
+        drawing.Finish(completeLasso);
         var overlay = gestureWindow;
         gestureWindow = null;
         unconfirmedRelease = null;
@@ -404,6 +434,12 @@ internal sealed class App : Application
     {
         FinishGesture();
         drawing.Clear();
+    }
+
+    private void DeleteSelection()
+    {
+        FinishGesture();
+        drawing.DeleteSelection();
     }
 
     private void Undo()

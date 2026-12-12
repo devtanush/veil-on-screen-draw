@@ -173,12 +173,13 @@ internal sealed class Pill : Window
 
 internal sealed class Toolbar : Window
 {
-    private const int BarWidth = 213;
+    private const int BarWidth = 248;
     private const int BarHeight = 43;
     private readonly Ui ui;
     private readonly Preferences preferences;
     private readonly Button pen;
     private readonly Button eraser;
+    private readonly Button lasso;
     private readonly Button shapes;
     private readonly Button cursor;
     private readonly Button eraseAll;
@@ -191,7 +192,7 @@ internal sealed class Toolbar : Window
 
     public Toolbar(Ui ui, Preferences preferences, Action<Tool> select, Action<Shape> selectShape,
         Func<Tool> getTool, Func<Shape> getShape, Func<int> getArcDegrees, Action<int> setArcDegrees,
-        Action clear, Action beginDrag, Func<ContextMenu> menu)
+        Action clear, Action deleteSelection, Action beginDrag, Func<ContextMenu> menu)
     {
         this.ui = ui;
         this.preferences = preferences;
@@ -235,11 +236,13 @@ internal sealed class Toolbar : Window
             Margin = new Thickness(1, 0, 3, 0), VerticalAlignment = VerticalAlignment.Center });
         pen = ui.IconButton("Pen · Click again for color and width", Icons.Pen);
         eraser = ui.IconButton("Eraser", Icons.Eraser);
+        lasso = ui.IconButton("Lasso", Icons.Lasso);
+        lasso.ToolTip = "Lasso · Loop around ink, then press Delete";
         shapes = ui.IconButton("Shapes", Icons.Shapes);
         cursor = ui.IconButton("Cursor", Icons.Cursor);
         cursor.ToolTip = "Cursor · Use apps with ink visible";
         eraseAll = ui.IconButton("Erase all · Ctrl+Z to undo", Icons.Clear);
-        foreach (var button in new[] { cursor, pen, eraser, shapes, eraseAll })
+        foreach (var button in new[] { cursor, pen, eraser, lasso, shapes, eraseAll })
         {
             button.Margin = new Thickness(0.5, 0, 0.5, 0);
             row.Children.Add(button);
@@ -317,6 +320,11 @@ internal sealed class Toolbar : Window
             CloseOptions();
             select(Tool.Eraser);
         };
+        lasso.Click += (_, _) =>
+        {
+            CloseOptions();
+            select(Tool.Lasso);
+        };
         var palette = new ShapePalette(ui);
         shapes.Click += (_, _) =>
         {
@@ -335,7 +343,8 @@ internal sealed class Toolbar : Window
         eraseAll.Click += (_, _) =>
         {
             CloseOptions();
-            clear();
+            if (getTool() == Tool.Lasso) deleteSelection();
+            else clear();
         };
         SetSelection(getTool());
     }
@@ -344,17 +353,27 @@ internal sealed class Toolbar : Window
     public double WindowHeight => BarHeight + (native ? 0 : 12);
     public void CloseOptions() => popup.IsOpen = false;
 
-    public void SetSelection(Tool tool)
+    public void SetSelection(Tool tool, bool hasSelection = false)
     {
         pen.Background = tool == Tool.Pen ? ui.Selected : Brushes.Transparent;
         eraser.Background = tool == Tool.Eraser ? ui.Selected : Brushes.Transparent;
+        lasso.Background = tool == Tool.Lasso ? ui.Selected : Brushes.Transparent;
         shapes.Background = tool == Tool.Shapes ? ui.Selected : Brushes.Transparent;
         cursor.Background = tool == Tool.Cursor ? ui.Selected : Brushes.Transparent;
         AutomationProperties.SetItemStatus(pen, tool == Tool.Pen ? "Selected" : "");
         AutomationProperties.SetItemStatus(eraser, tool == Tool.Eraser ? "Selected" : "");
+        AutomationProperties.SetItemStatus(lasso, tool == Tool.Lasso ? "Selected" : "");
         AutomationProperties.SetItemStatus(shapes, tool == Tool.Shapes ? "Selected" : "");
         AutomationProperties.SetItemStatus(cursor, tool == Tool.Cursor ? "Selected" : "");
-        eraseAll.ToolTip = tool == Tool.Cursor ? "Erase all · Undo from the grip menu" : "Erase all · Ctrl+Z to undo";
+        eraseAll.IsEnabled = tool != Tool.Lasso || hasSelection;
+        eraseAll.Opacity = eraseAll.IsEnabled ? 1 : 0.4;
+        AutomationProperties.SetName(eraseAll, tool == Tool.Lasso ? "Delete selection" : "Erase all · Ctrl+Z to undo");
+        eraseAll.ToolTip = tool switch
+        {
+            Tool.Lasso => "Delete selection · Delete",
+            Tool.Cursor => "Erase all · Undo from the grip menu",
+            _ => "Erase all · Ctrl+Z to undo"
+        };
     }
 
     public void FadeIn()

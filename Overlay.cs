@@ -68,11 +68,16 @@ internal sealed class Overlay : Window
         drawing.Added += surface.Add;
         drawing.Removed += surface.Remove;
         drawing.PreviewChanged += surface.SetPreview;
+        drawing.LassoChanged += surface.SetLasso;
+        drawing.SelectionChanged += surface.SetSelection;
+        surface.SetSelection(drawing.Selection);
         Closed += (_, _) =>
         {
             drawing.Added -= surface.Add;
             drawing.Removed -= surface.Remove;
             drawing.PreviewChanged -= surface.SetPreview;
+            drawing.LassoChanged -= surface.SetLasso;
+            drawing.SelectionChanged -= surface.SetSelection;
         };
 
         nint CanvasMouseMessage(nint window, int message, nint flags, nint position, ref bool handled)
@@ -127,7 +132,7 @@ internal sealed class Overlay : Window
         {
             Tool.Pen => PenCursor.Value,
             Tool.Eraser => Cursors.UpArrow,
-            Tool.Shapes => Cursors.Cross,
+            Tool.Shapes or Tool.Lasso => Cursors.Cross,
             _ => null
         };
     }
@@ -150,6 +155,11 @@ internal sealed class Overlay : Window
         private static readonly Brush InputBrush = MakeInputBrush();
         private readonly ContainerVisual committed = new();
         private readonly DrawingVisual preview = new();
+        private readonly DrawingVisual lasso = new();
+        private readonly DrawingVisual selection = new();
+        private static readonly Brush LassoFill = Ui.Brush(0x2853B7FF);
+        private static readonly Brush LassoEdge = Ui.Brush(0xFF72C6FF);
+        private static readonly Brush SelectionEdge = Ui.Brush(0xCC53B7FF);
         private readonly VisualCollection visuals;
         private readonly List<long> ids = new();
         private readonly Rect desktopBounds;
@@ -159,7 +169,7 @@ internal sealed class Overlay : Window
         {
             desktopBounds = new Rect(bounds.Left, bounds.Top, bounds.Width, bounds.Height);
             ClipToBounds = true;
-            visuals = new VisualCollection(this) { committed, preview };
+            visuals = new VisualCollection(this) { committed, preview, selection, lasso };
         }
 
         protected override int VisualChildrenCount => visuals.Count;
@@ -189,6 +199,8 @@ internal sealed class Overlay : Window
             matrix.Freeze();
             committed.Transform = matrix;
             preview.Transform = matrix;
+            selection.Transform = matrix;
+            lasso.Transform = matrix;
         }
 
         public void Add(Stroke stroke)
@@ -214,6 +226,30 @@ internal sealed class Overlay : Window
             using var context = preview.RenderOpen();
             if (stroke is not null && desktopBounds.IntersectsWith(stroke.Bounds))
                 context.DrawGeometry(null, stroke.Pen, stroke.Geometry);
+        }
+
+        public void SetLasso(Geometry? area)
+        {
+            using var context = lasso.RenderOpen();
+            if (area is null || !desktopBounds.IntersectsWith(area.Bounds)) return;
+            var width = VisualTreeHelper.GetDpi(this).DpiScaleX;
+            var dash = new Pen(LassoEdge, 1.6 * width) { DashStyle = DashStyles.Dash };
+            context.DrawGeometry(LassoFill, dash, area);
+        }
+
+        public void SetSelection(IReadOnlyList<Stroke> strokes)
+        {
+            using var context = selection.RenderOpen();
+            var width = VisualTreeHelper.GetDpi(this).DpiScaleX;
+            foreach (var stroke in strokes)
+            {
+                if (!desktopBounds.IntersectsWith(stroke.Bounds)) continue;
+                var halo = stroke.Pen.Clone();
+                halo.Brush = SelectionEdge;
+                halo.Thickness += 4 * width;
+                context.DrawGeometry(null, halo, stroke.Geometry);
+                context.DrawGeometry(null, stroke.Pen, stroke.Geometry);
+            }
         }
 
         private static Brush MakeInputBrush()

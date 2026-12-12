@@ -113,9 +113,9 @@ internal static class Smoke
             foreach (var screen in Screen.AllScreens)
                 Console.WriteLine($"Display {screen.DeviceName}: {screen.Bounds}");
             var toolbar = AutomationElement.FromHandle(FindWindow(null, Tools));
-            var positions = new[] { "Cursor", "Pen · Click again for color and width", "Eraser", "Shapes", "Erase all · Ctrl+Z to undo" }
+            var positions = new[] { "Cursor", "Pen · Click again for color and width", "Eraser", "Lasso", "Shapes", "Erase all · Ctrl+Z to undo" }
                 .Select(name => Button(name).Current.BoundingRectangle.Left).ToArray();
-            Check(positions.SequenceEqual(positions.Order()), "toolbar tools are ordered Cursor, Pen, Eraser, Shapes, Erase all");
+            Check(positions.SequenceEqual(positions.Order()), "Lasso appears between Eraser and Shapes");
             var original = toolbar.Current.BoundingRectangle;
             var grip = Center(Button("Drag to move · Right-click for settings").Current.BoundingRectangle);
             Drag(grip, new Point(grip.X - 145, grip.Y - 130));
@@ -148,6 +148,23 @@ internal static class Smoke
             Eventually(() => IsInk(At(58, 64)) && !IsInk(At(58, 74)), "either short stroke can be undone independently");
             Chord(0x11, 0x5A);
             Eventually(() => !IsInk(At(58, 64)), "both short strokes can be undone");
+
+            PostStroke(canvas, At(42, 64), At(75, 64), 0x0201);
+            PostStroke(canvas, At(42, 74), At(75, 74), 0x0201);
+            PostStroke(canvas, At(100, 74), At(130, 74), 0x0201);
+            Eventually(() => IsInk(At(58, 74)) && IsInk(At(115, 74)), "marks are ready for lasso selection");
+            ClickButton("Lasso");
+            PostStroke(canvas, At(34, 56), At(34, 82), 0x0201, At(83, 56), At(83, 82));
+            Eventually(() => Button("Delete selection").Current.IsEnabled, "lasso enables deletion for enclosed marks");
+            Check(IsInk(At(58, 64)) && IsInk(At(58, 74)), "lasso leaves selected marks until deletion");
+            Chord(0x2E);
+            Eventually(() => !IsInk(At(58, 64)) && !IsInk(At(58, 74)) && IsInk(At(115, 74)),
+                "Delete removes both selected marks and keeps outside ink");
+            Chord(0x11, 0x5A);
+            Eventually(() => IsInk(At(58, 64)) && IsInk(At(58, 74)), "one undo restores both selected marks");
+            ClickButton("Pen · Click again for color and width");
+            ClickButton("Erase all · Ctrl+Z to undo");
+            Eventually(() => !IsInk(At(58, 64)) && !IsInk(At(115, 74)), "canvas is clear after the lasso check");
 
             Drag(start, end);
             Eventually(() => IsInk(middle), "pen renders a freehand stroke");
@@ -439,9 +456,10 @@ internal static class Smoke
     private static void Click(Point point) => MouseClick(point, 0x0002, 0x0004);
     private static void RightClick(Point point) => MouseClick(point, 0x0008, 0x0010);
 
-    private static void PostStroke(IntPtr canvas, Point start, Point end, uint downMessage)
+    private static void PostStroke(IntPtr canvas, Point start, Point end, uint downMessage, params Point[] path)
     {
         Send(downMessage, start, 1);
+        foreach (var point in path) Send(0x0200, point, 1);
         Send(0x0202, end, 0);
 
         void Send(uint message, Point point, int flags)

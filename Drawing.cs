@@ -3,7 +3,7 @@ using System.Windows.Media;
 
 namespace Veil;
 
-internal enum Tool { Pen, Eraser, Shapes, Cursor }
+internal enum Tool { Pen, Eraser, Shapes, Cursor, Lasso }
 
 internal sealed record Stroke(long Id, Geometry Geometry, Pen Pen)
 {
@@ -40,11 +40,15 @@ internal sealed class Drawing
     private int arcDegrees;
     private Pen? pen;
     private Stroke? preview;
+    private Stroke[] selection = [];
 
     public IEnumerable<Stroke> Strokes => strokes.Values;
     public event Action<Stroke>? Added;
     public event Action<Stroke>? Removed;
     public event Action<Stroke?>? PreviewChanged;
+    public event Action<Geometry?>? LassoChanged;
+    public event Action<IReadOnlyList<Stroke>>? SelectionChanged;
+    public IReadOnlyList<Stroke> Selection => selection;
     public bool IsDrawing { get; private set; }
     public bool HasStrokes => strokes.Count > 0;
     public bool CanUndo => undo.Count > 0;
@@ -62,6 +66,12 @@ internal sealed class Drawing
         if (tool == Tool.Eraser)
         {
             EraseAt(point);
+            return;
+        }
+        if (tool == Tool.Lasso)
+        {
+            ClearSelection();
+            points.Add(point);
             return;
         }
 
@@ -84,6 +94,11 @@ internal sealed class Drawing
             MovePen([], point, final);
             return;
         }
+        if (currentTool == Tool.Lasso)
+        {
+            MoveLasso([], point, final);
+            return;
+        }
         var distance = (point - last).Length;
         if (distance == 0) return;
 
@@ -98,6 +113,36 @@ internal sealed class Drawing
             UpdatePreview(point);
         }
         last = point;
+    }
+
+    public void MoveLasso(ReadOnlySpan<Point> history, Point point, bool final)
+    {
+        var count = points.Count;
+        foreach (var sample in history) AddLassoPoint(sample, false);
+        AddLassoPoint(point, final);
+        if (points.Count != count) LassoChanged?.Invoke(LassoGeometry());
+    }
+
+    private void AddLassoPoint(Point point, bool final)
+    {
+        var distance = (point - last).LengthSquared;
+        if (distance == 0 || (!final && distance < scale * scale)) return;
+        points.Add(point);
+        last = point;
+    }
+
+    private StreamGeometry? LassoGeometry()
+    {
+        if (points.Count < 2) return null;
+        var area = new StreamGeometry();
+        using (var context = area.Open())
+        {
+            context.BeginFigure(points[0], true, true);
+            for (var index = 1; index < points.Count; index++)
+                context.LineTo(points[index], true, false);
+        }
+        area.Freeze();
+        return area;
     }
 
     public void MovePen(ReadOnlySpan<Point> history, Point point, bool final)
@@ -140,10 +185,22 @@ internal sealed class Drawing
         return sample + offset;
     }
 
-    public void Finish()
+    public void Finish(bool completeLasso = false)
     {
         if (!IsDrawing) return;
         IsDrawing = false;
+        if (currentTool == Tool.Lasso)
+        {
+            LassoChanged?.Invoke(null);
+            if (completeLasso && points.Count >= 3 && LassoGeometry() is { } area)
+            {
+                var bounds = area.Bounds;
+                selection = strokes.Values.Where(stroke => bounds.Contains(stroke.Bounds)
+                    && area.FillContainsWithDetail(stroke.Geometry.GetWidenedPathGeometry(stroke.Pen))
+                        == IntersectionDetail.FullyContains).ToArray();
+                SelectionChanged?.Invoke(selection);
+            }
+        }
         if (preview is { } stroke)
         {
             preview = null;
@@ -158,9 +215,27 @@ internal sealed class Drawing
         pen = null;
     }
 
+    public void ClearSelection()
+    {
+        if (selection.Length == 0) return;
+        selection = [];
+        SelectionChanged?.Invoke(selection);
+    }
+
+    public void DeleteSelection()
+    {
+        Finish();
+        if (selection.Length == 0) return;
+        var removed = selection;
+        ClearSelection();
+        foreach (var stroke in removed) Remove(stroke);
+        Remember(new Edit([], removed));
+    }
+
     public void Clear()
     {
         Finish();
+        ClearSelection();
         if (strokes.Count == 0) return;
         var removed = strokes.Values.ToArray();
         foreach (var stroke in removed) Remove(stroke);
@@ -170,6 +245,7 @@ internal sealed class Drawing
     public void Undo()
     {
         Finish();
+        ClearSelection();
         if (undo.Count == 0) return;
         var edit = undo[^1];
         undo.RemoveAt(undo.Count - 1);
@@ -181,6 +257,7 @@ internal sealed class Drawing
     public void Redo()
     {
         Finish();
+        ClearSelection();
         if (!redo.TryPop(out var edit)) return;
         foreach (var stroke in edit.Removed) Remove(stroke);
         foreach (var stroke in edit.Added) Add(stroke);
