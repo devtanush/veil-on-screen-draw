@@ -55,8 +55,8 @@ internal sealed class FrostedBackdrop(Border surface, Ui ui)
 
     internal static Brush? CaptureScreen(Native.PixelRect bounds, double scale, Brush tint)
     {
-        var columns = Math.Max(1, (int)Math.Round(bounds.Width / (18 * scale)));
-        var rows = Math.Max(1, (int)Math.Round(bounds.Height / (18 * scale)));
+        var columns = Math.Max(1, (int)Math.Round(bounds.Width / (9 * scale)));
+        var rows = Math.Max(1, (int)Math.Round(bounds.Height / (9 * scale)));
         var changed = new List<(nint Window, uint Affinity)>();
         byte[]? pixels;
         try
@@ -75,12 +75,16 @@ internal sealed class FrostedBackdrop(Border surface, Ui ui)
         {
             foreach (var item in changed) SetWindowDisplayAffinity(item.Window, item.Affinity);
         }
-        return pixels is null ? null : MakeBrush(pixels, columns, rows, tint, 0.86);
+        return pixels is null ? null : MakeBrush(pixels, columns, rows, tint, 0.97, radius: 9, passes: 3);
     }
 
-    private static DrawingBrush MakeBrush(byte[] pixels, int columns, int rows, Brush tint, double opacity)
+    private static DrawingBrush MakeBrush(byte[] pixels, int columns, int rows, Brush tint, double opacity,
+        int radius = BlurRadius, int passes = 1)
     {
-        Blur(pixels, columns, rows);
+        var horizontal = new byte[pixels.Length];
+        // Repeated box passes give the large backdrop a soft, Gaussian-like falloff.
+        for (var pass = 0; pass < passes; pass++)
+            Blur(pixels, horizontal, columns, rows, radius);
         var bitmap = BitmapSource.Create(columns, rows, 96, 96, PixelFormats.Bgr32, null, pixels, columns * 4);
         var unit = new Rect(0, 0, 1, 1);
         var drawing = new DrawingGroup
@@ -133,31 +137,38 @@ internal sealed class FrostedBackdrop(Border surface, Ui ui)
         }
     }
 
-    private static void Blur(byte[] pixels, int width, int height)
+    private static void Blur(byte[] pixels, byte[] horizontal, int width, int height, int radius)
     {
-        var horizontal = new byte[pixels.Length];
         for (var y = 0; y < height; y++)
-        for (var x = 0; x < width; x++)
         for (var color = 0; color < 3; color++)
         {
-            var first = Math.Max(0, x - BlurRadius);
-            var last = Math.Min(width - 1, x + BlurRadius);
             var sum = 0;
-            for (var sample = first; sample <= last; sample++)
+            var last = Math.Min(width - 1, radius);
+            for (var sample = 0; sample <= last; sample++)
                 sum += pixels[(y * width + sample) * 4 + color];
-            horizontal[(y * width + x) * 4 + color] = (byte)(sum / (last - first + 1));
+            for (var x = 0; x < width; x++)
+            {
+                var first = Math.Max(0, x - radius);
+                horizontal[(y * width + x) * 4 + color] = (byte)(sum / (last - first + 1));
+                if (x >= radius) sum -= pixels[(y * width + first) * 4 + color];
+                if (last < width - 1) sum += pixels[(y * width + ++last) * 4 + color];
+            }
         }
 
-        for (var y = 0; y < height; y++)
         for (var x = 0; x < width; x++)
         for (var color = 0; color < 3; color++)
         {
-            var first = Math.Max(0, y - BlurRadius);
-            var last = Math.Min(height - 1, y + BlurRadius);
             var sum = 0;
-            for (var sample = first; sample <= last; sample++)
+            var last = Math.Min(height - 1, radius);
+            for (var sample = 0; sample <= last; sample++)
                 sum += horizontal[(sample * width + x) * 4 + color];
-            pixels[(y * width + x) * 4 + color] = (byte)(sum / (last - first + 1));
+            for (var y = 0; y < height; y++)
+            {
+                var first = Math.Max(0, y - radius);
+                pixels[(y * width + x) * 4 + color] = (byte)(sum / (last - first + 1));
+                if (y >= radius) sum -= horizontal[(first * width + x) * 4 + color];
+                if (last < height - 1) sum += horizontal[(++last * width + x) * 4 + color];
+            }
         }
     }
 

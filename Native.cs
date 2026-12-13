@@ -171,10 +171,20 @@ internal static class Native
     {
         const uint zOrderOnly = NoActivatePosition | 0x0001 | 0x0002 | 0x0200;
         var handle = new WindowInteropHelper(window).Handle;
+        var layers = underneath.Select(layer => new WindowInteropHelper(layer).Handle).ToArray();
+        var nextLayer = layers.Length - 1;
+        // Keep stable window order during handwriting unless a window really needs repositioning.
+        for (var below = GetWindow(handle, 2); below != 0 && nextLayer >= 0; below = GetWindow(below, 2))
+        {
+            if (below == layers[nextLayer]) nextLayer--;
+        }
+        if (nextLayer < 0) return;
         SetWindowPos(handle, 0, 0, 0, 0, 0, zOrderOnly); // HWND_TOP preserves the topmost band
-        foreach (var other in underneath)
-            SetWindowPos(new WindowInteropHelper(other).Handle, handle, 0, 0, 0, 0, zOrderOnly);
+        foreach (var layer in layers)
+            SetWindowPos(layer, handle, 0, 0, 0, 0, zOrderOnly);
     }
+
+    [DllImport("user32.dll")] private static extern nint GetWindow(nint window, uint order);
 
     internal static bool ApplyAcrylic(nint handle, bool dark)
     {
