@@ -173,7 +173,7 @@ internal sealed class Pill : Window
 
 internal sealed class Toolbar : Window
 {
-    private const int BarWidth = 248;
+    private const int BarWidth = 283;
     private const int BarHeight = 43;
     private readonly Ui ui;
     private readonly Preferences preferences;
@@ -183,6 +183,7 @@ internal sealed class Toolbar : Window
     private readonly Button shapes;
     private readonly Button cursor;
     private readonly Button eraseAll;
+    private readonly Button backdrop;
     private readonly Border body;
     private readonly Border panel;
     private readonly StackPanel options;
@@ -192,7 +193,7 @@ internal sealed class Toolbar : Window
 
     public Toolbar(Ui ui, Preferences preferences, Action<Tool> select, Action<Shape> selectShape,
         Func<Tool> getTool, Func<Shape> getShape, Func<int> getArcDegrees, Action<int> setArcDegrees,
-        Action clear, Action deleteSelection, Action beginDrag, Func<ContextMenu> menu)
+        Action clear, Action deleteSelection, Action beginDrag, Action toggleBackdrop, Func<ContextMenu> menu)
     {
         this.ui = ui;
         this.preferences = preferences;
@@ -242,7 +243,8 @@ internal sealed class Toolbar : Window
         cursor = ui.IconButton("Cursor", Icons.Cursor);
         cursor.ToolTip = "Cursor · Use apps with ink visible";
         eraseAll = ui.IconButton("Erase all · Ctrl+Z to undo", Icons.Clear);
-        foreach (var button in new[] { cursor, pen, eraser, lasso, shapes, eraseAll })
+        backdrop = ui.IconButton("Frosted backdrop", Icons.Backdrop);
+        foreach (var button in new[] { cursor, pen, eraser, lasso, shapes, eraseAll, backdrop })
         {
             button.Margin = new Thickness(0.5, 0, 0.5, 0);
             row.Children.Add(button);
@@ -346,12 +348,25 @@ internal sealed class Toolbar : Window
             if (getTool() == Tool.Lasso) deleteSelection();
             else clear();
         };
+        backdrop.Click += (_, _) =>
+        {
+            CloseOptions();
+            toggleBackdrop();
+        };
         SetSelection(getTool());
+        SetBackdropVisible(false);
     }
 
     public double WindowWidth => BarWidth + (native ? 0 : 12);
     public double WindowHeight => BarHeight + (native ? 0 : 12);
     public void CloseOptions() => popup.IsOpen = false;
+
+    public void SetBackdropVisible(bool visible)
+    {
+        backdrop.Background = visible ? ui.Selected : Brushes.Transparent;
+        backdrop.ToolTip = visible ? "Hide frosted backdrop" : "Show frosted backdrop";
+        AutomationProperties.SetItemStatus(backdrop, visible ? "On" : "Off");
+    }
 
     public void SetSelection(Tool tool, bool hasSelection = false)
     {

@@ -169,6 +169,7 @@ internal static class Icons
     public static readonly Geometry Pen = Parse("M4 20L4.7 15.8 15.7 4.8Q17.3 3.2 18.9 4.8L19.2 5.1Q20.8 6.7 19.2 8.3L8.2 19.3ZM14.5 6L18 9.5");
     public static readonly Geometry Eraser = Parse("M5 13.5L13.5 5Q15 3.5 16.5 5L20 8.5Q21.5 10 20 11.5L12 19H8L5 16Q3.7 14.7 5 13.5ZM9 9.5L16 16M12 19H21");
     public static readonly Geometry Lasso = Parse("M8 17Q4 16 3.5 12Q3 6 10 5Q19 3.5 20.5 9.5Q22 15 15 17Q8 19 6 16Q4 13 6 12Q8 11 9 14Q10 17 7 21");
+    public static readonly Geometry Backdrop = Parse("M6 4H18Q21 4 21 7V17Q21 20 18 20H6Q3 20 3 17V7Q3 4 6 4ZM7 15L10 12M10 16L15 11M14 16L17 13");
     public static readonly Geometry Shapes = Parse("M4 5H12V13H4ZM13 16A4 4 0 1 0 21 16A4 4 0 1 0 13 16");
     public static readonly Geometry Clear = Parse("M8 7V5Q8 4 9 4H15Q16 4 16 5V7M4 7H20M6.5 7L7.5 18Q7.6 20 9.5 20H14.5Q16.4 20 16.5 18L17.5 7M10.5 10.5V16.5M13.5 10.5V16.5");
     public static readonly Geometry Grip = Parse("M9 6h.1M15 6h.1M9 12h.1M15 12h.1M9 18h.1M15 18h.1");

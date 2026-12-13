@@ -47,27 +47,53 @@ internal sealed class FrostedBackdrop(Border surface, Ui ui)
         var width = (int)Math.Round(bottom.X - top.X);
         var height = (int)Math.Round(bottom.Y - top.Y);
         if (width < 1 || height < 1) return;
-        var dpi = VisualTreeHelper.GetDpi(surface);
         var columns = Math.Max(1, (int)Math.Round(surface.ActualWidth / 5));
         var rows = Math.Max(1, (int)Math.Round(surface.ActualHeight / 5));
-        if (ReadBackdrop((int)Math.Round(top.X), (int)Math.Round(top.Y), width, height, columns, rows) is not { } pixels)
-            return;
+        var pixels = ReadBackdrop((int)Math.Round(top.X), (int)Math.Round(top.Y), width, height, columns, rows);
+        if (pixels is not null) surface.Background = MakeBrush(pixels, columns, rows, ui.FrostTint, 1);
+    }
 
+    internal static Brush? CaptureScreen(Native.PixelRect bounds, double scale, Brush tint)
+    {
+        var columns = Math.Max(1, (int)Math.Round(bounds.Width / (18 * scale)));
+        var rows = Math.Max(1, (int)Math.Round(bounds.Height / (18 * scale)));
+        var changed = new List<(nint Window, uint Affinity)>();
+        byte[]? pixels;
+        try
+        {
+            // Leave the ink and the backdrop visible in ordinary captures. Exclude them just for this sample.
+            foreach (var window in Native.ThreadWindows(bounds))
+            {
+                if (!GetWindowDisplayAffinity(window, out var affinity)) return null;
+                if (affinity == ExcludeFromCapture) continue;
+                if (!SetWindowDisplayAffinity(window, ExcludeFromCapture)) return null;
+                changed.Add((window, affinity));
+            }
+            pixels = ReadBackdrop(bounds.Left, bounds.Top, bounds.Width, bounds.Height, columns, rows);
+        }
+        finally
+        {
+            foreach (var item in changed) SetWindowDisplayAffinity(item.Window, item.Affinity);
+        }
+        return pixels is null ? null : MakeBrush(pixels, columns, rows, tint, 0.86);
+    }
+
+    private static DrawingBrush MakeBrush(byte[] pixels, int columns, int rows, Brush tint, double opacity)
+    {
         Blur(pixels, columns, rows);
-        var bitmap = BitmapSource.Create(columns, rows, dpi.PixelsPerInchX, dpi.PixelsPerInchY,
-            PixelFormats.Bgr32, null, pixels, columns * 4);
+        var bitmap = BitmapSource.Create(columns, rows, 96, 96, PixelFormats.Bgr32, null, pixels, columns * 4);
         var unit = new Rect(0, 0, 1, 1);
         var drawing = new DrawingGroup
         {
             Children =
             [
                 new ImageDrawing(bitmap, unit),
-                new GeometryDrawing(ui.FrostTint, null, new RectangleGeometry(unit))
+                new GeometryDrawing(tint, null, new RectangleGeometry(unit))
             ]
         };
-        var brush = new DrawingBrush(drawing);
+        var brush = new DrawingBrush(drawing) { Opacity = opacity };
         brush.Freeze();
-        surface.Background = brush;
+        return brush;
     }
 
     private static byte[]? ReadBackdrop(int x, int y, int width, int height, int columns, int rows)
@@ -147,6 +173,7 @@ internal sealed class FrostedBackdrop(Border surface, Ui ui)
     }
 
     [DllImport("user32.dll")] private static extern bool SetWindowDisplayAffinity(nint window, uint affinity);
+    [DllImport("user32.dll")] private static extern bool GetWindowDisplayAffinity(nint window, out uint affinity);
     [DllImport("user32.dll")] private static extern nint GetDC(nint window);
     [DllImport("user32.dll")] private static extern int ReleaseDC(nint window, nint dc);
     [DllImport("gdi32.dll")] private static extern nint CreateCompatibleDC(nint dc);

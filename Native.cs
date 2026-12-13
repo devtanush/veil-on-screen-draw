@@ -123,6 +123,25 @@ internal static class Native
         return bounds;
     }
 
+    internal static IReadOnlyList<nint> ThreadWindows(PixelRect area)
+    {
+        var windows = new List<nint>();
+        EnumThreadWindows(GetCurrentThreadId(), (handle, _) =>
+        {
+            if (IsWindowVisible(handle) && GetWindowRect(handle, out var bounds)
+                && bounds.Left < area.Right && bounds.Right > area.Left
+                && bounds.Top < area.Bottom && bounds.Bottom > area.Top)
+                windows.Add(handle);
+            return true;
+        }, 0);
+        return windows;
+    }
+
+    private delegate bool ThreadWindowCallback(nint handle, nint state);
+    [DllImport("user32.dll")] private static extern bool EnumThreadWindows(uint thread, ThreadWindowCallback callback, nint state);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint handle);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+
     internal static void Place(Window window, int x, int y, int width, int height, bool raise = false)
     {
         var handle = new WindowInteropHelper(window).EnsureHandle();

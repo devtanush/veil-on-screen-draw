@@ -28,6 +28,7 @@ internal sealed class App : Application
     private HwndSource messages = null!;
     private Pill pill = null!;
     private Toolbar toolbar = null!;
+    private FocusBackdrop? backdrop;
     private SettingsWindow? settings;
     private ContextMenu? openMenu;
     private Overlay? gestureWindow;
@@ -105,7 +106,7 @@ internal sealed class App : Application
         pill = new Pill(ui, PillHint(), Toggle, () => CreateMenu(false));
         toolbar = new Toolbar(ui, preferences, SelectTool, value => shape = value,
             () => tool, () => shape, () => arcDegrees, value => arcDegrees = value,
-            Clear, DeleteSelection, BeginDrag, () => CreateMenu(true));
+            Clear, DeleteSelection, BeginDrag, ToggleBackdrop, () => CreateMenu(true));
         toolbar.SetSelection(tool, drawing.Selection.Count != 0);
     }
 
@@ -163,6 +164,7 @@ internal sealed class App : Application
         drawing.ClearSelection();
         FinishDrag();
         active = false;
+        CloseBackdrop();
         UnregisterDrawingKeys();
         toolbar.CloseOptions();
         openMenu?.SetCurrentValue(ContextMenu.IsOpenProperty, false);
@@ -223,6 +225,8 @@ internal sealed class App : Application
         if (!changeTheme && next.SequenceEqual(displays)) return;
         FinishGesture();
         FinishDrag();
+        var restoreBackdrop = backdrop is not null;
+        CloseBackdrop();
         displays = next;
         foreach (var overlay in overlays) overlay.Close();
         overlays.Clear();
@@ -239,6 +243,7 @@ internal sealed class App : Application
         {
             ShowOverlays();
             PlaceToolbar();
+            if (restoreBackdrop) ToggleBackdrop();
         }
         else if (settings is null) PlacePill();
     }
@@ -275,8 +280,35 @@ internal sealed class App : Application
         MoveToolbar(origin, display);
         if (!toolbar.IsVisible) toolbar.Show();
         MoveToolbar(origin, display);
-        Native.KeepAbove(toolbar, overlays);
+        RaiseToolbar();
     }
+
+    private void ToggleBackdrop()
+    {
+        if (!active) return;
+        if (backdrop is not null)
+        {
+            CloseBackdrop();
+            return;
+        }
+        var bounds = Native.Bounds(toolbar);
+        var center = new Native.PixelPoint(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
+        backdrop = new FocusBackdrop(ui, Native.Nearest(displays, center));
+        backdrop.Reveal();
+        RaiseToolbar();
+        toolbar.SetBackdropVisible(true);
+    }
+
+    private void CloseBackdrop()
+    {
+        if (backdrop is null) return;
+        backdrop.Close();
+        backdrop = null;
+        toolbar.SetBackdropVisible(false);
+    }
+
+    private void RaiseToolbar() =>
+        Native.KeepAbove(toolbar, backdrop is null ? overlays : [backdrop, .. overlays]);
 
     private void MoveToolbar(Native.PixelPoint origin, Native.Display display)
     {
@@ -378,7 +410,7 @@ internal sealed class App : Application
         gestureUsesStylus = false;
         overlay?.ReleaseTablet();
         if (overlay?.IsMouseCaptured == true) overlay.ReleaseMouseCapture();
-        if (overlay is not null && toolbar.IsVisible) Native.KeepAbove(toolbar, overlays);
+        if (overlay is not null && toolbar.IsVisible) RaiseToolbar();
         if (dragOffset is null) pointerTimer.Stop();
     }
 
@@ -396,7 +428,7 @@ internal sealed class App : Application
         dragOffset = null;
         if (!drawing.IsDrawing) pointerTimer.Stop();
         var bounds = Native.Bounds(toolbar);
-        Native.KeepAbove(toolbar, overlays);
+        RaiseToolbar();
         preferences.ToolbarX = bounds.Left;
         preferences.ToolbarY = bounds.Top;
         preferences.Save();

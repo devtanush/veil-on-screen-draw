@@ -35,6 +35,7 @@ internal static class Smoke
     private const string Handle = "Veil · Handle";
     private const string Tools = "Veil · Tools";
     private const string Canvas = "Veil · Canvas";
+    private const string Backdrop = "Veil · Frosted backdrop";
     private const string Settings = "Veil Settings";
     private static uint processId;
 
@@ -113,7 +114,7 @@ internal static class Smoke
             foreach (var screen in Screen.AllScreens)
                 Console.WriteLine($"Display {screen.DeviceName}: {screen.Bounds}");
             var toolbar = AutomationElement.FromHandle(FindWindow(null, Tools));
-            var positions = new[] { "Cursor", "Pen · Click again for color and width", "Eraser", "Lasso", "Shapes", "Erase all · Ctrl+Z to undo" }
+            var positions = new[] { "Cursor", "Pen · Click again for color and width", "Eraser", "Lasso", "Shapes", "Erase all · Ctrl+Z to undo", "Frosted backdrop" }
                 .Select(name => Button(name).Current.BoundingRectangle.Left).ToArray();
             Check(positions.SequenceEqual(positions.Order()), "Lasso appears between Eraser and Shapes");
             var original = toolbar.Current.BoundingRectangle;
@@ -169,6 +170,12 @@ internal static class Smoke
             Drag(start, end);
             Eventually(() => IsInk(middle), "pen renders a freehand stroke");
             Check(clicks == 1, "active canvas intercepts mouse clicks");
+
+            ClickButton("Frosted backdrop");
+            Eventually(() => Visible(Backdrop) && IsInk(middle) && Button("Frosted backdrop").Current.ItemStatus == "On",
+                "full-screen backdrop opens behind the existing ink");
+            ClickButton("Frosted backdrop");
+            Eventually(() => !Visible(Backdrop) && IsInk(middle), "second click closes the backdrop and leaves ink visible");
 
             ClickButton("Cursor");
             Eventually(() => Button("Cursor").Current.ItemStatus == "Selected" && IsInk(middle), "cursor mode leaves ink visible");
