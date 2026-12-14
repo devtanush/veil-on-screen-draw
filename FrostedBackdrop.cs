@@ -15,6 +15,9 @@ internal sealed class FrostedBackdrop(Border surface, Ui ui)
     private const int BlurRadius = 3;
     private readonly DispatcherTimer timer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(100) };
     private nint excludedWindow;
+    private byte[]? previousPixels;
+    private int previousColumns;
+    private int previousRows;
 
     public void Start()
     {
@@ -36,6 +39,7 @@ internal sealed class FrostedBackdrop(Border surface, Ui ui)
             SetWindowDisplayAffinity(excludedWindow, 0);
             excludedWindow = 0;
         }
+        previousPixels = null;
         surface.Background = ui.FrostFallback;
     }
 
@@ -50,7 +54,15 @@ internal sealed class FrostedBackdrop(Border surface, Ui ui)
         var columns = Math.Max(1, (int)Math.Round(surface.ActualWidth / 5));
         var rows = Math.Max(1, (int)Math.Round(surface.ActualHeight / 5));
         var pixels = ReadBackdrop((int)Math.Round(top.X), (int)Math.Round(top.Y), width, height, columns, rows);
-        if (pixels is not null) surface.Background = MakeBrush(pixels, columns, rows, ui.FrostTint, 1);
+        if (pixels is null) return;
+        if (columns == previousColumns && rows == previousRows && pixels.AsSpan().SequenceEqual(previousPixels))
+            return;
+
+        // Compare the raw pixels next time. MakeBrush blurs the buffer in place.
+        previousPixels = (byte[])pixels.Clone();
+        previousColumns = columns;
+        previousRows = rows;
+        surface.Background = MakeBrush(pixels, columns, rows, ui.FrostTint, 1);
     }
 
     internal static Brush? CaptureScreen(Native.PixelRect bounds, double scale, Brush tint)

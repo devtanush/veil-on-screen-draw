@@ -169,7 +169,7 @@ internal sealed class App : Application
         toolbar.CloseOptions();
         openMenu?.SetCurrentValue(ContextMenu.IsOpenProperty, false);
         toolbar.Hide();
-        foreach (var overlay in overlays) overlay.Hide();
+        CloseOverlays();
         PlacePill();
     }
 
@@ -215,6 +215,13 @@ internal sealed class App : Application
         foreach (var overlay in overlays) overlay.Reveal(tool);
     }
 
+    private void CloseOverlays()
+    {
+        // The drawing and its undo history outlive the full-size rendering windows.
+        foreach (var overlay in overlays) overlay.Close();
+        overlays.Clear();
+    }
+
     private void RefreshDisplays()
     {
         displayTimer.Stop();
@@ -228,8 +235,7 @@ internal sealed class App : Application
         var restoreBackdrop = backdrop is not null;
         CloseBackdrop();
         displays = next;
-        foreach (var overlay in overlays) overlay.Close();
-        overlays.Clear();
+        CloseOverlays();
         if (changeTheme)
         {
             ui = theme;

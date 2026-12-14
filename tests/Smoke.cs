@@ -273,8 +273,8 @@ internal static class Smoke
             Eventually(() => IsBlue(At(100, 410)) && IsBlue(At(100, 412)), "pen palette and stroke width apply to new ink");
 
             Chord(0x1B);
-            Eventually(() => Visible(Handle) && !Visible(Canvas) && !Visible(Tools) && !IsInk(middle),
-                "Escape restores an unobstructed desktop");
+            Eventually(() => Visible(Handle) && FindWindow(null, Canvas) == IntPtr.Zero && !Visible(Tools) && !IsInk(middle),
+                "Escape restores the desktop and destroys the full-size canvas windows");
             Check(GetForegroundWindow() == background.Handle, "foreground focus remains with the underlying application");
             var initialClicks = clicks;
             var initialKeys = keys;
