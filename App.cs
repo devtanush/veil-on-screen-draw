@@ -55,8 +55,9 @@ internal sealed class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
-        OfferWindowsStartup();
-        messages = new HwndSource(new HwndSourceParameters("Veil · Messages")
+        if (!e.Args.Contains("--tahoe-bar", StringComparer.Ordinal))
+            OfferWindowsStartup();
+        messages = new HwndSource(new HwndSourceParameters(TahoeBarLink.WindowTitle)
         {
             Width = 0, Height = 0, WindowStyle = unchecked((int)0x80000000)
         });
@@ -68,6 +69,7 @@ internal sealed class App : Application
         MakeControls();
         drawing.SelectionChanged += SelectionChanged;
         PlacePill();
+        PublishDrawingMode();
     }
 
     private void OfferWindowsStartup()
@@ -94,6 +96,7 @@ internal sealed class App : Application
         displayTimer.Stop();
         if (messages is not null)
         {
+            TahoeBarLink.Disconnect(messages.Handle);
             UnregisterDrawingKeys();
             Native.UnregisterHotKey(messages.Handle, ToggleKey);
             messages.Dispose();
@@ -116,6 +119,12 @@ internal sealed class App : Application
 
     private nint WindowMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
     {
+        if (message == TahoeBarLink.ToggleMessage)
+        {
+            handled = true;
+            Toggle();
+            return 0;
+        }
         if (message == Native.HotkeyMessage)
         {
             handled = true;
@@ -171,6 +180,7 @@ internal sealed class App : Application
         toolbar.Hide();
         CloseOverlays();
         PlacePill();
+        PublishDrawingMode();
     }
 
     private void RegisterDrawingKeys()
@@ -210,7 +220,8 @@ internal sealed class App : Application
         if (overlays.Count == 0)
         {
             foreach (var display in displays)
-                overlays.Add(new Overlay(display, drawing, BeginGesture, MoveGesture, EndGesture, UpdateTabletGesture));
+                overlays.Add(new Overlay(TahoeBarLink.DrawingArea(display), drawing,
+                    BeginGesture, MoveGesture, EndGesture, UpdateTabletGesture));
         }
         foreach (var overlay in overlays) overlay.Reveal(tool);
     }
@@ -287,6 +298,7 @@ internal sealed class App : Application
         if (!toolbar.IsVisible) toolbar.Show();
         MoveToolbar(origin, display);
         RaiseToolbar();
+        PublishDrawingMode();
     }
 
     private void ToggleBackdrop()
@@ -299,10 +311,11 @@ internal sealed class App : Application
         }
         var bounds = Native.Bounds(toolbar);
         var center = new Native.PixelPoint(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
-        backdrop = new FocusBackdrop(ui, Native.Nearest(displays, center));
+        backdrop = new FocusBackdrop(ui, TahoeBarLink.DrawingArea(Native.Nearest(displays, center)));
         backdrop.Reveal();
         RaiseToolbar();
         toolbar.SetBackdropVisible(true);
+        PublishDrawingMode();
     }
 
     private void CloseBackdrop()
@@ -315,6 +328,8 @@ internal sealed class App : Application
 
     private void RaiseToolbar() =>
         Native.KeepAbove(toolbar, backdrop is null ? overlays : [backdrop, .. overlays]);
+
+    private void PublishDrawingMode() => TahoeBarLink.Publish(messages.Handle, active);
 
     private void MoveToolbar(Native.PixelPoint origin, Native.Display display)
     {
