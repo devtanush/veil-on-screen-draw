@@ -106,8 +106,8 @@ internal sealed class App : Application
 
     private void MakeControls()
     {
-        pill = new Pill(ui, PillHint(), Toggle, () => CreateMenu(false));
-        toolbar = new Toolbar(ui, preferences, SelectTool, value => shape = value,
+        pill = new Pill(new Ui(adaptiveGlass: true), PillHint(), Toggle, () => CreateMenu(false));
+        toolbar = new Toolbar(new Ui(adaptiveGlass: true), preferences, SelectTool, value => shape = value,
             () => tool, () => shape, () => arcDegrees, value => arcDegrees = value,
             Clear, DeleteSelection, BeginDrag, ToggleBackdrop, () => CreateMenu(true));
         toolbar.SetSelection(tool, drawing.Selection.Count != 0);
@@ -158,6 +158,7 @@ internal sealed class App : Application
         }
         openMenu?.SetCurrentValue(ContextMenu.IsOpenProperty, false);
         active = true;
+        PublishDrawingMode();
         pill.Hide();
         tool = lastDrawingTool;
         toolbar.SetSelection(tool);
@@ -277,7 +278,11 @@ internal sealed class App : Application
         var x = left ? rect.Left + Pixels(Margin, display.ScaleX) : rect.Right - width - Pixels(Margin, display.ScaleX);
         var y = top ? rect.Top + Pixels(Margin, display.ScaleY) : rect.Bottom - height - Pixels(Margin, display.ScaleY);
         Native.Place(pill, x, y, width, height);
-        if (!pill.IsVisible) pill.Show();
+        if (!pill.IsVisible)
+        {
+            pill.PrepareBackdrop();
+            pill.Show();
+        }
         Native.Place(pill, x, y, width, height, raise: true);
     }
 
@@ -295,7 +300,11 @@ internal sealed class App : Application
                 origin.Y += Pixels(Pill.PillHeight - toolbar.WindowHeight, display.ScaleY);
         }
         MoveToolbar(origin, display);
-        if (!toolbar.IsVisible) toolbar.Show();
+        if (!toolbar.IsVisible)
+        {
+            toolbar.PrepareBackdrop(display);
+            toolbar.Show();
+        }
         MoveToolbar(origin, display);
         RaiseToolbar();
         PublishDrawingMode();
@@ -356,6 +365,7 @@ internal sealed class App : Application
         if (next != Tool.Cursor) lastDrawingTool = next;
         toolbar.SetSelection(next, drawing.Selection.Count != 0);
         foreach (var overlay in overlays) overlay.SetTool(next);
+        RaiseToolbar();
     }
 
     private bool BeginGesture(Overlay overlay, Point point, int timestamp, bool usesStylus)
@@ -509,7 +519,7 @@ internal sealed class App : Application
 
     private ContextMenu CreateMenu(bool drawingMode)
     {
-        var menu = Floating.Menu(ui);
+        var menu = Floating.Menu(new Ui(adaptiveGlass: true));
         openMenu = menu;
         menu.Closed += (_, _) =>
         {

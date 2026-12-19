@@ -3,11 +3,9 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
-using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
-using System.Windows.Shell;
 using System.Windows.Threading;
 
 namespace Veil;
@@ -27,6 +25,7 @@ internal static class Floating
         window.Width = width;
         window.Height = height;
         window.UseLayoutRounding = true;
+        window.SnapsToDevicePixels = true;
         window.FontFamily = new FontFamily("Segoe UI Variable, Segoe UI");
         window.SourceInitialized += (_, _) => Native.KeepFocus(window);
     }
@@ -41,13 +40,13 @@ internal static class Floating
 
     public static ContextMenu Menu(Ui ui)
     {
-        var surface = ui.HighContrast ? SystemColors.MenuBrush : Ui.Brush(0xFF272A33);
-        var text = ui.HighContrast ? SystemColors.MenuTextBrush : Ui.Brush(0xFFF0F2F6);
-        var muted = ui.HighContrast ? text : Ui.Brush(0xFFADB3BF);
-        var outline = ui.HighContrast ? text : Ui.Brush(0xFF484C57);
-        var hover = ui.HighContrast ? SystemColors.HighlightBrush : Ui.Brush(0xFF3B3F4A);
+        var surface = ui.FrostFallback;
+        var text = ui.Text;
+        var muted = ui.Muted;
+        var outline = ui.GlassEdge;
+        var hover = ui.Hover;
         var frame = new FrameworkElementFactory(typeof(Border));
-        frame.SetValue(Border.BackgroundProperty, surface);
+        frame.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
         frame.SetValue(Border.BorderBrushProperty, outline);
         frame.SetValue(Border.BorderThicknessProperty, new Thickness(1));
         frame.SetValue(Border.CornerRadiusProperty, new CornerRadius(9));
@@ -100,6 +99,8 @@ internal static class Floating
         var menu = new ContextMenu
         {
             Template = new ControlTemplate(typeof(ContextMenu)) { VisualTree = frame },
+            Background = surface,
+            Tag = ui,
             FontFamily = new FontFamily("Segoe UI Variable, Segoe UI"),
             FontSize = 12,
             MinWidth = 152
@@ -111,6 +112,17 @@ internal static class Floating
 
     public static void OpenMenu(FrameworkElement target, ContextMenu menu)
     {
+        if (menu.Tag is Ui ui)
+        {
+            menu.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            var pointer = Native.CursorPosition();
+            var display = Native.Nearest(Native.Displays(), pointer);
+            int width = (int)Math.Ceiling(menu.DesiredSize.Width * display.ScaleX);
+            int height = (int)Math.Ceiling(menu.DesiredSize.Height * display.ScaleY);
+            int x = Math.Clamp(pointer.X, display.Bounds.Left, Math.Max(display.Bounds.Left, display.Bounds.Right - width));
+            int y = Math.Clamp(pointer.Y, display.Bounds.Top, Math.Max(display.Bounds.Top, display.Bounds.Bottom - height));
+            menu.Background = FrostedBackdrop.Sample(new Native.PixelRect { Left = x, Top = y, Right = x + width, Bottom = y + height }, ui) ?? ui.FrostFallback;
+        }
         menu.PlacementTarget = target;
         menu.Placement = PlacementMode.MousePoint;
         menu.IsOpen = true;
@@ -122,36 +134,42 @@ internal sealed class Pill : Window
     public const double PillWidth = 48;
     public const double PillHeight = 14;
     private readonly Border body;
+    private readonly FrostedBackdrop frost;
     private bool pressed;
 
     public Pill(Ui ui, string hint, Action activate, Func<ContextMenu> menu)
     {
         Floating.Configure(this, "Veil · Handle", PillWidth, PillHeight, layered: true);
+        var mark = new Border
+        {
+            Width = 16, Height = 2, CornerRadius = new CornerRadius(1),
+            Background = ui.Text, Opacity = .75,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+        };
         body = new Border
         {
-            Background = ui.Pill,
-            BorderBrush = ui.Outline,
+            Background = ui.FrostFallback,
+            BorderBrush = ui.GlassEdge,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(7),
             Cursor = Cursors.Hand,
-            Child = new Border
-            {
-                Width = 16,
-                Height = 2,
-                CornerRadius = new CornerRadius(1),
-                Background = ui.PillMark,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
-            }
+            Child = mark
         };
         Content = body;
+        frost = new FrostedBackdrop(body, ui);
+        IsVisibleChanged += (_, _) =>
+        {
+            if (IsVisible) Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => { if (IsVisible) frost.Start(); }));
+            else frost.Stop();
+        };
+        Closed += (_, _) => frost.Stop();
         ToolTip = hint;
         ToolTipService.SetInitialShowDelay(this, 650);
         AutomationProperties.SetName(body, "Enter drawing mode");
-        body.MouseEnter += (_, _) => body.Background = ui.PillHover;
+        body.MouseEnter += (_, _) => mark.Opacity = 1;
         body.MouseLeave += (_, _) =>
         {
-            body.Background = ui.Pill;
+            mark.Opacity = .75;
             pressed = false;
         };
         body.MouseLeftButtonDown += (_, _) => pressed = true;
@@ -169,6 +187,7 @@ internal sealed class Pill : Window
     }
 
     public void SetHint(string hint) => ToolTip = hint;
+    internal void PrepareBackdrop() => frost.Prepare(Native.Bounds(this));
 }
 
 internal sealed class Toolbar : Window
@@ -176,6 +195,7 @@ internal sealed class Toolbar : Window
     private const int BarWidth = 283;
     private const int BarHeight = 43;
     private readonly Ui ui;
+    private readonly Ui optionsUi;
     private readonly Preferences preferences;
     private readonly Button pen;
     private readonly Button eraser;
@@ -188,33 +208,19 @@ internal sealed class Toolbar : Window
     private readonly Border panel;
     private readonly StackPanel options;
     private readonly Popup popup;
-    private readonly bool native;
-    private bool toolbarAcrylic;
+    private readonly FrostedBackdrop toolbarFrost;
+    private readonly FrostedBackdrop panelFrost;
 
     public Toolbar(Ui ui, Preferences preferences, Action<Tool> select, Action<Shape> selectShape,
         Func<Tool> getTool, Func<Shape> getShape, Func<int> getArcDegrees, Action<int> setArcDegrees,
         Action clear, Action deleteSelection, Action beginDrag, Action toggleBackdrop, Func<ContextMenu> menu)
     {
         this.ui = ui;
+        optionsUi = new Ui(adaptiveGlass: true);
         this.preferences = preferences;
-        native = ui.Acrylic;
-        Floating.Configure(this, "Veil · Tools", WindowWidth, WindowHeight, layered: !native);
-        if (native)
-        {
-            WindowChrome.SetWindowChrome(this, new WindowChrome
-            {
-                CaptionHeight = 0, ResizeBorderThickness = new Thickness(0),
-                GlassFrameThickness = new Thickness(-1), CornerRadius = new CornerRadius(0)
-            });
-            SourceInitialized += (_, _) =>
-            {
-                var handle = new WindowInteropHelper(this).Handle;
-                if (HwndSource.FromHwnd(handle)?.CompositionTarget is { } target)
-                    target.BackgroundColor = Colors.Transparent;
-                toolbarAcrylic = Native.ApplyAcrylic(handle, ui.Dark);
-                body!.Background = toolbarAcrylic ? Brushes.Transparent : ui.FrostFallback;
-            };
-        }
+        // A single layered surface gives the controls stable hit testing and the same
+        // sampled glass treatment as Tahoe, regardless of DWM's active-window material.
+        Floating.Configure(this, "Veil · Tools", WindowWidth, WindowHeight, layered: true);
 
         var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(4, 0, 4, 0),
             VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
@@ -255,24 +261,23 @@ internal sealed class Toolbar : Window
             Background = ui.FrostFallback,
             BorderBrush = ui.GlassEdge,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(native ? 8 : 17),
-            Margin = native ? new Thickness(0) : new Thickness(6, 4, 6, 8),
+            CornerRadius = new CornerRadius(12),
+            Margin = new Thickness(6, 4, 6, 8),
             Child = row
         };
-        if (!native)
-            body.Effect = new DropShadowEffect { BlurRadius = 11, Opacity = 0.27, ShadowDepth = 2, Direction = 270 };
+        body.Effect = new DropShadowEffect { BlurRadius = 11, Opacity = 0.24, ShadowDepth = 2, Direction = 270 };
         Content = body;
-        var toolbarFrost = new FrostedBackdrop(body, ui);
+        toolbarFrost = new FrostedBackdrop(body, ui);
         IsVisibleChanged += (_, _) =>
         {
             if (!IsVisible)
             {
-                if (!toolbarAcrylic) toolbarFrost.Stop();
+                toolbarFrost.Stop();
                 return;
             }
             Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
             {
-                if (IsVisible && !toolbarAcrylic) toolbarFrost.Start();
+                if (IsVisible) toolbarFrost.Start();
             }));
         };
         Closed += (_, _) => toolbarFrost.Stop();
@@ -280,33 +285,24 @@ internal sealed class Toolbar : Window
         options = new StackPanel();
         panel = new Border
         {
-            Background = ui.FrostFallback,
+            Background = optionsUi.FrostFallback,
             BorderThickness = new Thickness(1),
-            BorderBrush = ui.GlassEdge,
+            BorderBrush = optionsUi.GlassEdge,
             CornerRadius = new CornerRadius(14),
             Padding = new Thickness(5),
             Child = options
         };
         popup = new Popup
         {
-            AllowsTransparency = !native,
+            AllowsTransparency = true,
             Child = panel,
             StaysOpen = false,
             VerticalOffset = -4,
             Placement = PlacementMode.Top,
-            PopupAnimation = !native && SystemParameters.ClientAreaAnimation ? PopupAnimation.Fade : PopupAnimation.None
+            PopupAnimation = SystemParameters.ClientAreaAnimation ? PopupAnimation.Fade : PopupAnimation.None
         };
-        var panelFrost = new FrostedBackdrop(panel, ui);
-        popup.Opened += (_, _) =>
-        {
-            if (native && PresentationSource.FromVisual(panel) is HwndSource source
-                && Native.ApplyAcrylic(source.Handle, ui.Dark))
-            {
-                if (source.CompositionTarget is { } target) target.BackgroundColor = Colors.Transparent;
-                panel.Background = Brushes.Transparent;
-            }
-            else panelFrost.Start();
-        };
+        panelFrost = new FrostedBackdrop(panel, optionsUi);
+        popup.Opened += (_, _) => panelFrost.Start();
         popup.Closed += (_, _) => panelFrost.Stop();
         pen.Click += (_, _) =>
         {
@@ -327,7 +323,7 @@ internal sealed class Toolbar : Window
             CloseOptions();
             select(Tool.Lasso);
         };
-        var palette = new ShapePalette(ui);
+        var palette = new ShapePalette(optionsUi);
         shapes.Click += (_, _) =>
         {
             select(Tool.Shapes);
@@ -357,8 +353,18 @@ internal sealed class Toolbar : Window
         SetBackdropVisible(false);
     }
 
-    public double WindowWidth => BarWidth + (native ? 0 : 12);
-    public double WindowHeight => BarHeight + (native ? 0 : 12);
+    public double WindowWidth => BarWidth + 12;
+    public double WindowHeight => BarHeight + 12;
+
+    internal void PrepareBackdrop(Native.Display display)
+    {
+        var bounds = Native.Bounds(this);
+        bounds.Left += (int)Math.Round(6 * display.ScaleX);
+        bounds.Right -= (int)Math.Round(6 * display.ScaleX);
+        bounds.Top += (int)Math.Round(4 * display.ScaleY);
+        bounds.Bottom -= (int)Math.Round(8 * display.ScaleY);
+        toolbarFrost.Prepare(bounds);
+    }
     public void CloseOptions() => popup.IsOpen = false;
 
     public void SetBackdropVisible(bool visible)
@@ -394,7 +400,7 @@ internal sealed class Toolbar : Window
     public void FadeIn()
     {
         if (SystemParameters.ClientAreaAnimation)
-            body.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(140))
+            body.BeginAnimation(OpacityProperty, new DoubleAnimation(.9, 1, TimeSpan.FromMilliseconds(100))
             {
                 EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }
             });
@@ -408,11 +414,21 @@ internal sealed class Toolbar : Window
         options.Children.Clear();
         build();
         popup.PlacementTarget = anchor;
+        panel.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var point = anchor.PointToScreen(new Point());
+        var display = Native.Nearest(Native.Displays(), new Native.PixelPoint((int)point.X, (int)point.Y));
+        int width = (int)Math.Ceiling(panel.DesiredSize.Width * display.ScaleX);
+        int height = (int)Math.Ceiling(panel.DesiredSize.Height * display.ScaleY);
+        int x = Math.Clamp((int)point.X, display.Bounds.Left, Math.Max(display.Bounds.Left, display.Bounds.Right - width));
+        int y = (int)point.Y - height - (int)Math.Round(4 * display.ScaleY);
+        if (y < display.Bounds.Top) y = (int)anchor.PointToScreen(new Point(0, anchor.ActualHeight)).Y;
+        panelFrost.Prepare(new Native.PixelRect { Left = x, Top = y, Right = x + width, Bottom = y + height });
         popup.IsOpen = true;
     }
 
     private void BuildPenOptions()
     {
+        var ui = optionsUi;
         var row = new StackPanel { Orientation = Orientation.Horizontal };
         var swatches = new List<Button>();
         for (var index = 0; index < Ui.Inks.Length; index++)

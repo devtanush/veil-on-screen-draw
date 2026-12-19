@@ -128,6 +128,7 @@ internal sealed class Overlay : Window
         clickThrough = tool == Tool.Cursor;
         Native.SetClickThrough(this, clickThrough);
         surface.SetDrawingInput(!clickThrough);
+        ForceCursor = !clickThrough;
         Cursor = tool switch
         {
             Tool.Pen => PenCursor.Value,

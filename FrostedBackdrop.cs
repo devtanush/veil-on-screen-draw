@@ -12,21 +12,20 @@ internal sealed class FrostedBackdrop(Border surface, Ui ui)
 {
     private const uint SourceWithLayeredWindows = 0x40CC0020;
     private const uint ExcludeFromCapture = 0x11;
-    private const int BlurRadius = 3;
-    private readonly DispatcherTimer timer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(100) };
-    private nint excludedWindow;
+    private const int BlurRadius = 6;
+    private const int SampleStep = 8;
+    private readonly DispatcherTimer timer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(150) };
+    private nint liveWindow;
     private byte[]? previousPixels;
     private int previousColumns;
     private int previousRows;
 
     public void Start()
     {
-        if (excludedWindow != 0 || ui.HighContrast || !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)) return;
+        if (liveWindow != 0 || !ui.Acrylic || !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)) return;
         if (PresentationSource.FromVisual(surface) is not HwndSource source) return;
-        if (!SetWindowDisplayAffinity(source.Handle, ExcludeFromCapture)) return;
-        excludedWindow = source.Handle;
+        liveWindow = source.Handle;
         timer.Tick += Refresh;
-        Refresh(this, EventArgs.Empty);
         timer.Start();
     }
 
@@ -34,27 +33,61 @@ internal sealed class FrostedBackdrop(Border surface, Ui ui)
     {
         timer.Stop();
         timer.Tick -= Refresh;
-        if (excludedWindow != 0)
-        {
-            SetWindowDisplayAffinity(excludedWindow, 0);
-            excludedWindow = 0;
-        }
+        liveWindow = 0;
         previousPixels = null;
-        surface.Background = ui.FrostFallback;
+    }
+
+    // Sample before a layered control becomes visible. If live capture cannot exclude
+    // the window later, retain this material instead of switching to an opaque fallback.
+    public void Prepare(Native.PixelRect bounds)
+    {
+        if (!ui.Acrylic || bounds.Width < 1 || bounds.Height < 1) return;
+        var columns = Math.Clamp(bounds.Width / SampleStep, 2, 80);
+        var rows = Math.Clamp(bounds.Height / SampleStep, 2, 80);
+        var pixels = ReadBackdrop(bounds.Left, bounds.Top, bounds.Width, bounds.Height, columns, rows);
+        if (pixels is not null) Update(pixels, columns, rows);
+    }
+
+    internal static Brush? Sample(Native.PixelRect bounds, Ui ui)
+    {
+        if (!ui.Acrylic || bounds.Width < 1 || bounds.Height < 1) return null;
+        var columns = Math.Clamp(bounds.Width / SampleStep, 2, 80);
+        var rows = Math.Clamp(bounds.Height / SampleStep, 2, 80);
+        var pixels = ReadBackdrop(bounds.Left, bounds.Top, bounds.Width, bounds.Height, columns, rows);
+        return pixels is null ? null : MakeBrush(pixels, columns, rows, ui.FrostTint, ui);
     }
 
     private void Refresh(object? sender, EventArgs args)
     {
-        if (!surface.IsVisible || surface.ActualWidth < 1 || surface.ActualHeight < 1) return;
+        if (liveWindow == 0 || !surface.IsVisible || surface.ActualWidth < 1 || surface.ActualHeight < 1) return;
         var top = surface.PointToScreen(new Point());
         var bottom = surface.PointToScreen(new Point(surface.ActualWidth, surface.ActualHeight));
         var width = (int)Math.Round(bottom.X - top.X);
         var height = (int)Math.Round(bottom.Y - top.Y);
         if (width < 1 || height < 1) return;
-        var columns = Math.Max(1, (int)Math.Round(surface.ActualWidth / 5));
-        var rows = Math.Max(1, (int)Math.Round(surface.ActualHeight / 5));
-        var pixels = ReadBackdrop((int)Math.Round(top.X), (int)Math.Round(top.Y), width, height, columns, rows);
-        if (pixels is null) return;
+        var columns = Math.Clamp(width / SampleStep, 2, 80);
+        var rows = Math.Clamp(height / SampleStep, 2, 80);
+        var window = liveWindow;
+        if (!GetWindowDisplayAffinity(window, out var affinity) ||
+            !SetWindowDisplayAffinity(window, ExcludeFromCapture))
+        {
+            Stop();
+            return;
+        }
+        byte[]? pixels;
+        try
+        {
+            pixels = ReadBackdrop((int)Math.Round(top.X), (int)Math.Round(top.Y), width, height, columns, rows);
+        }
+        finally
+        {
+            SetWindowDisplayAffinity(window, affinity);
+        }
+        if (pixels is not null) Update(pixels, columns, rows);
+    }
+
+    private void Update(byte[] pixels, int columns, int rows)
+    {
         if (columns == previousColumns && rows == previousRows && pixels.AsSpan().SequenceEqual(previousPixels))
             return;
 
@@ -62,13 +95,13 @@ internal sealed class FrostedBackdrop(Border surface, Ui ui)
         previousPixels = (byte[])pixels.Clone();
         previousColumns = columns;
         previousRows = rows;
-        surface.Background = MakeBrush(pixels, columns, rows, ui.FrostTint, 1);
+        surface.Background = MakeBrush(pixels, columns, rows, ui.FrostTint, ui);
     }
 
-    internal static Brush? CaptureScreen(Native.PixelRect bounds, double scale, Brush tint)
+    internal static Brush? CaptureScreen(Native.PixelRect bounds, Brush tint)
     {
-        var columns = Math.Max(1, (int)Math.Round(bounds.Width / (9 * scale)));
-        var rows = Math.Max(1, (int)Math.Round(bounds.Height / (9 * scale)));
+        var columns = Math.Max(2, bounds.Width / SampleStep);
+        var rows = Math.Max(2, bounds.Height / SampleStep);
         var changed = new List<(nint Window, uint Affinity)>();
         byte[]? pixels;
         try
@@ -87,16 +120,26 @@ internal sealed class FrostedBackdrop(Border surface, Ui ui)
         {
             foreach (var item in changed) SetWindowDisplayAffinity(item.Window, item.Affinity);
         }
-        return pixels is null ? null : MakeBrush(pixels, columns, rows, tint, 0.97, radius: 9, passes: 3);
+        return pixels is null ? null : MakeBrush(pixels, columns, rows, tint);
     }
 
-    private static DrawingBrush MakeBrush(byte[] pixels, int columns, int rows, Brush tint, double opacity,
-        int radius = BlurRadius, int passes = 1)
+    private static DrawingBrush MakeBrush(byte[] pixels, int columns, int rows, Brush tint, Ui? palette = null)
     {
         var horizontal = new byte[pixels.Length];
-        // Repeated box passes give the large backdrop a soft, Gaussian-like falloff.
-        for (var pass = 0; pass < passes; pass++)
-            Blur(pixels, horizontal, columns, rows, radius);
+        Blur(pixels, horizontal, columns, rows, BlurRadius);
+        if (palette is not null && tint is SolidColorBrush wash)
+        {
+            double transmission = 1 - wash.Color.A / 255.0;
+            double luminance = 0;
+            double Linear(byte channel)
+            {
+                double value = channel * transmission / 255;
+                return value <= .04045 ? value / 12.92 : Math.Pow((value + .055) / 1.055, 2.4);
+            }
+            for (int i = 0; i < pixels.Length; i += 4)
+                luminance += .2126 * Linear(pixels[i + 2]) + .7152 * Linear(pixels[i + 1]) + .0722 * Linear(pixels[i]);
+            palette.SetGlassContrast(luminance / (pixels.Length / 4) < .22);
+        }
         var bitmap = BitmapSource.Create(columns, rows, 96, 96, PixelFormats.Bgr32, null, pixels, columns * 4);
         var unit = new Rect(0, 0, 1, 1);
         var drawing = new DrawingGroup
@@ -107,7 +150,7 @@ internal sealed class FrostedBackdrop(Border surface, Ui ui)
                 new GeometryDrawing(tint, null, new RectangleGeometry(unit))
             ]
         };
-        var brush = new DrawingBrush(drawing) { Opacity = opacity };
+        var brush = new DrawingBrush(drawing);
         brush.Freeze();
         return brush;
     }

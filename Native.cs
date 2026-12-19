@@ -40,12 +40,6 @@ internal static class Native
         public uint Flags;
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Margins
-    {
-        public int Left, Right, Top, Bottom;
-    }
-
     internal sealed record Display(nint Handle, PixelRect Bounds, PixelRect Work, bool Primary, double ScaleX, double ScaleY);
 
     private delegate bool MonitorCallback(nint monitor, nint dc, nint bounds, nint data);
@@ -65,8 +59,6 @@ internal static class Native
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll", SetLastError = true)] internal static extern bool RegisterHotKey(nint window, int id, uint modifiers, uint key);
     [DllImport("user32.dll")] internal static extern bool UnregisterHotKey(nint window, int id);
-    [DllImport("dwmapi.dll")] private static extern int DwmExtendFrameIntoClientArea(nint window, in Margins margins);
-    [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(nint window, int attribute, in int value, int size);
 
     internal static IReadOnlyList<Display> Displays()
     {
@@ -179,23 +171,11 @@ internal static class Native
             if (below == layers[nextLayer]) nextLayer--;
         }
         if (nextLayer < 0) return;
-        SetWindowPos(handle, 0, 0, 0, 0, 0, zOrderOnly); // HWND_TOP preserves the topmost band
+        SetWindowPos(handle, new nint(-1), 0, 0, 0, 0, zOrderOnly);
         foreach (var layer in layers)
             SetWindowPos(layer, handle, 0, 0, 0, 0, zOrderOnly);
     }
 
     [DllImport("user32.dll")] private static extern nint GetWindow(nint window, uint order);
 
-    internal static bool ApplyAcrylic(nint handle, bool dark)
-    {
-        SetAttribute(handle, 20, dark ? 1 : 0); // Immersive dark mode
-        SetAttribute(handle, 33, 3); // Small rounded corners
-        SetAttribute(handle, 34, unchecked((int)0xFFFFFFFE)); // The toolbar draws its own outline
-        var margins = new Margins { Left = -1, Right = -1, Top = -1, Bottom = -1 };
-        return DwmExtendFrameIntoClientArea(handle, in margins) == 0
-            && SetAttribute(handle, 38, 3) == 0; // Desktop Acrylic
-    }
-
-    private static int SetAttribute(nint handle, int attribute, int value) =>
-        DwmSetWindowAttribute(handle, attribute, in value, sizeof(int));
 }

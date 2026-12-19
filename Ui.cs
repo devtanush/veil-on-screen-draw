@@ -1,7 +1,9 @@
 using Microsoft.Win32;
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
@@ -33,18 +35,15 @@ internal sealed class Ui
     public Brush Outline { get; }
     public Brush Hover { get; }
     public Brush Selected { get; }
-    public Brush Pill { get; }
-    public Brush PillHover { get; }
-    public Brush PillMark { get; }
+    private readonly Dictionary<Brush, GlassColor> glassColors = new();
 
-    public Ui()
+    public Ui(bool adaptiveGlass = false)
     {
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
             Dark = key?.GetValue("AppsUseLightTheme") is 0;
-            Acrylic = key?.GetValue("EnableTransparency") is not 0
-                && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22621) && !HighContrast;
+            Acrylic = key?.GetValue("EnableTransparency") is not 0 && !HighContrast;
         }
         catch (Exception exception) when (exception is UnauthorizedAccessException or System.Security.SecurityException)
         {
@@ -55,20 +54,57 @@ internal sealed class Ui
         Muted = HighContrast ? Text : Tint(0xFFB4B8C1, 0xFF565D69);
         Surface = HighContrast ? SystemColors.WindowBrush : Tint(0xF623252D, 0xF5F8FAFD);
         Outline = HighContrast ? Text : Tint(0x38FFFFFF, 0x2A303845);
-        FrostFallback = HighContrast ? Surface : Dark
-            ? GlassGradient(0xFF3B3E47, 0xFF2F323C, 0xFF272A33)
-            : GlassGradient(0xFFFBFCFF, 0xFFF1F4FA, 0xFFEBEFF7);
-        FrostTint = Dark
-            ? GlassGradient(0xB83A3D48, 0xA8242832, 0xB32A2D37)
-            : GlassGradient(0xBDFFFFFF, 0xA8F3F6FF, 0xB5ECF1FC);
-        GlassEdge = HighContrast ? Text : Dark
-            ? GlassGradient(0x78FFFFFF, 0x24FFFFFF, 0x40C7D3E8)
-            : GlassGradient(0xEFFFFFFF, 0x3B606E86, 0x669FACCA);
+        FrostFallback = HighContrast ? Surface : Brush(0xFFE5E5E5);
+        FrostTint = Brush(0x4D000000);
+        GlassEdge = HighContrast ? Text : Tint(0x30FFFFFF, 0x30000000);
         Hover = HighContrast ? SystemColors.HighlightBrush : Tint(0x20FFFFFF, 0x100D1727);
         Selected = HighContrast ? SystemColors.HighlightBrush : Tint(0x37FFFFFF, 0x1C0D1727);
-        Pill = HighContrast ? Surface : Tint(0x48333640, 0x48F7F9FF);
-        PillHover = HighContrast ? Hover : Tint(0xDA363943, 0xDEF7F9FF);
-        PillMark = HighContrast ? Text : Tint(0xA3F0F2FA, 0xA3404653);
+
+        if (adaptiveGlass && !HighContrast)
+        {
+            Text = GlassBrush(0xFF181818);
+            Muted = GlassBrush(0xFF434343);
+            Outline = GlassBrush(0x30000000);
+            GlassEdge = GlassBrush(0x30000000);
+            Hover = GlassBrush(0x12000000);
+            Selected = GlassBrush(0x22000000);
+        }
+    }
+
+    internal void SetGlassContrast(bool lightText)
+    {
+        Update(Text, lightText ? 0xFFF5F5F5 : 0xFF181818);
+        Update(Muted, lightText ? 0xFFC8C8C8 : 0xFF434343);
+        Update(Outline, lightText ? 0x30FFFFFFu : 0x30000000u);
+        Update(GlassEdge, lightText ? 0x30FFFFFFu : 0x30000000u);
+        Update(Hover, lightText ? 0x20FFFFFFu : 0x12000000u);
+        Update(Selected, lightText ? 0x35FFFFFFu : 0x22000000u);
+    }
+
+    private Brush GlassBrush(uint color)
+    {
+        var source = new GlassColor(Argb(color));
+        var brush = new SolidColorBrush();
+        BindingOperations.SetBinding(brush, SolidColorBrush.ColorProperty, new Binding(nameof(GlassColor.Value)) { Source = source });
+        glassColors.Add(brush, source);
+        return brush;
+    }
+
+    private void Update(Brush brush, uint color)
+    {
+        if (glassColors.TryGetValue(brush, out var source)) source.Set(Argb(color));
+    }
+
+    private sealed class GlassColor(Color value) : INotifyPropertyChanged
+    {
+        public Color Value { get; private set; } = value;
+        public event PropertyChangedEventHandler? PropertyChanged;
+        public void Set(Color color)
+        {
+            if (Value == color) return;
+            Value = color;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Value)));
+        }
     }
 
     public Brush Tint(uint dark, uint light) => Brush(Dark ? dark : light);
@@ -76,18 +112,6 @@ internal sealed class Ui
     public static SolidColorBrush Brush(uint argb)
     {
         var brush = new SolidColorBrush(Argb(argb));
-        brush.Freeze();
-        return brush;
-    }
-
-    private static LinearGradientBrush GlassGradient(uint top, uint center, uint bottom)
-    {
-        var brush = new LinearGradientBrush
-        {
-            StartPoint = new Point(0.15, 0), EndPoint = new Point(0.7, 1),
-            GradientStops = [new GradientStop(Argb(top), 0), new GradientStop(Argb(center), 0.48),
-                new GradientStop(Argb(bottom), 1)]
-        };
         brush.Freeze();
         return brush;
     }

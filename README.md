@@ -31,7 +31,9 @@ Shapes include triangles, regular polygons, circle diagrams, and solids. The Cir
 
 ![Drawing a right triangle, hexagon, and circular sector](assets/geometry.gif)
 
-Veil draws on the Windows desktop where normal topmost windows are allowed. Windows may place protected surfaces, the secure desktop, and exclusive-fullscreen apps outside its reach. The toolbar and its popups blur the content behind them. They use Desktop Acrylic when available, or blur a small region locally in memory. The local blur keeps the controls out of supported screen captures so they do not appear in their own backdrop.
+Veil draws on the Windows desktop where normal topmost windows are allowed. Windows may place protected surfaces, the secure desktop, and exclusive-fullscreen apps outside its reach. The floating controls and their menus use a frosted backdrop with a 30% black tint and adaptive icon contrast. The control material is sampled before it opens and refreshed when Windows can exclude the control from its own background capture.
+
+Veil runs independently and also integrates with [Tahoe Bar](https://github.com/devtanush/tahoe-bar) when both applications are installed. Its drawing canvas leaves Tahoe Bar's reserved screen area accessible.
 
 ## Launch at Windows startup
 
