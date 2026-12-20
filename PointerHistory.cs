@@ -35,9 +35,15 @@ internal sealed class PointerHistory
         var request = new MouseSample
         {
             X = (int)Math.Round(point.X) & 0xffff,
-            Y = (int)Math.Round(point.Y) & 0xffff
+            Y = (int)Math.Round(point.Y) & 0xffff,
+            Time = time
         };
         var count = GetMouseMovePointsEx((uint)Marshal.SizeOf<MouseSample>(), in request, samples, samples.Length, 1);
+        if (count < 0)
+        {
+            request.Time = 0;
+            count = GetMouseMovePointsEx((uint)Marshal.SizeOf<MouseSample>(), in request, samples, samples.Length, 1);
+        }
         var first = ordered.Length;
         for (var index = 0; index < count; index++)
         {

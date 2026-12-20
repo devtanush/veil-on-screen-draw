@@ -31,11 +31,12 @@ internal sealed class Drawing
     private readonly List<Edit> undo = new();
     private readonly Stack<Edit> redo = new();
     private readonly List<Point> points = new();
+    private readonly List<Point> smoothPoints = new();
     private readonly List<Stroke> erased = new();
     private long nextId;
     private Tool currentTool;
     private Shape currentShape;
-    private Point start, last, previousPenSample;
+    private Point start, last;
     private double scale;
     private int arcDegrees;
     private Pen? pen;
@@ -156,33 +157,58 @@ internal sealed class Drawing
     private void AddPenPoint(Point point, bool final)
     {
         var distance = (point - last).LengthSquared;
-        if (distance == 0 || (!final && distance < 0.1225 * scale * scale)) return;
-        // Only the interior sample moves. The first point and the live tip stay anchored.
-        if (points.Count > 1) points[^1] = SmoothPenPoint(previousPenSample, last, point);
+        if (distance == 0 || (!final && distance < 0.0484 * scale * scale)) return;
         points.Add(point);
-        previousPenSample = last;
         last = point;
     }
 
-    private Point SmoothPenPoint(Point before, Point sample, Point after)
+    private Point SmoothPenPoint(int index)
     {
-        var incoming = sample - before;
-        var outgoing = after - sample;
+        var sample = points[index];
+        var incoming = sample - points[index - 1];
+        var outgoing = points[index + 1] - sample;
         var incomingLength = incoming.Length;
         var outgoingLength = outgoing.Length;
-        var shortestLeg = Math.Min(incomingLength, outgoingLength);
+        if (incomingLength == 0 || outgoingLength == 0) return sample;
 
-        // Balance by spacing so closely spaced mouse packets do not pull the stroke backward.
-        var chordPoint = before + (after - before) * (incomingLength / (incomingLength + outgoingLength));
+        // Smooth by travelled distance rather than packet count. This removes
+        // short stair-step variations even when the mouse samples irregularly.
+        var near = PenChord(index, 1.25 * scale);
+        var far = PenChord(index, 3.2 * scale);
+        var offset = (near - sample) * 0.38 + (far - sample) * 0.34;
         var turnCosine = Vector.Multiply(incoming, outgoing) / (incomingLength * outgoingLength);
-        var opening = points.Count == 2;
-        var sharpTurn = shortestLeg >= 3.5 * scale && turnCosine < 0.2;
-        var weight = sharpTurn ? 0.12 : opening ? 0.35 : 0.47;
-        var offset = (chordPoint - sample) * weight;
-        var distance = offset.Length;
-        var limit = Math.Min((opening || sharpTurn ? 0.7 : 1.1) * scale, shortestLeg * 0.42);
-        if (distance > limit) offset *= limit / distance;
+        if (Math.Min(incomingLength, outgoingLength) >= 2.5 * scale && turnCosine < 0.2)
+            offset *= 0.18; // Retain deliberate corners in small letters and equations.
+        var limit = 1.3 * scale;
+        if (offset.Length > limit) offset *= limit / offset.Length;
         return sample + offset;
+    }
+
+    private Point PenChord(int index, double distance)
+    {
+        var before = PointAlongPen(index, -1, distance, out var back);
+        var after = PointAlongPen(index, 1, distance, out var forward);
+        return before + (after - before) * (back / (back + forward));
+    }
+
+    private Point PointAlongPen(int index, int direction, double distance, out double travelled)
+    {
+        travelled = 0;
+        var point = points[index];
+        for (var next = index + direction; next >= 0 && next < points.Count; next += direction)
+        {
+            var delta = points[next] - point;
+            var length = delta.Length;
+            if (length > 0 && travelled + length >= distance)
+            {
+                point += delta * ((distance - travelled) / length);
+                travelled = distance;
+                return point;
+            }
+            travelled += length;
+            point = points[next];
+        }
+        return point;
     }
 
     public void Finish(bool completeLasso = false)
@@ -308,14 +334,25 @@ internal sealed class Drawing
     private Geometry Freehand()
     {
         if (points.Count == 2) return new LineGeometry(points[0], points[1]);
+        smoothPoints.Clear();
+        smoothPoints.Add(points[0]);
+        for (var index = 1; index < points.Count - 1; index++)
+        {
+            var point = SmoothPenPoint(index);
+            if ((point - smoothPoints[^1]).LengthSquared > 0.0001) smoothPoints.Add(point);
+        }
+        // The captured start and live/final tip stay exact, even on tiny strokes.
+        if (points[^1] != smoothPoints[^1]) smoothPoints.Add(points[^1]);
+        if (smoothPoints.Count == 1) return new LineGeometry(points[0], points[0] + new Vector(0.01, 0));
+        if (smoothPoints.Count == 2) return new LineGeometry(smoothPoints[0], smoothPoints[1]);
         var path = new StreamGeometry();
         using var context = path.Open();
-        context.BeginFigure(points[0], false, false);
+        context.BeginFigure(smoothPoints[0], false, false);
         var tangent = PenTangent(0);
-        for (var index = 1; index < points.Count; index++)
+        for (var index = 1; index < smoothPoints.Count; index++)
         {
-            var previous = points[index - 1];
-            var current = points[index];
+            var previous = smoothPoints[index - 1];
+            var current = smoothPoints[index];
             var controlLength = (current - previous).Length / 3;
             var nextTangent = PenTangent(index);
             context.BezierTo(previous + tangent * controlLength, current - nextTangent * controlLength,
@@ -327,22 +364,15 @@ internal sealed class Drawing
 
     private Vector PenTangent(int index)
     {
-        if (index == 0) return EndTangent(Direction(0), Direction(1));
-        if (index == points.Count - 1) return EndTangent(Direction(index - 1), Direction(index - 2));
+        if (index == 0) return Direction(0);
+        if (index == smoothPoints.Count - 1) return Direction(index - 1);
         return (Direction(index - 1) + Direction(index)) * 0.5;
     }
 
     private Vector Direction(int index)
     {
-        var direction = points[index + 1] - points[index];
+        var direction = smoothPoints[index + 1] - smoothPoints[index];
         direction.Normalize();
         return direction;
-    }
-
-    private static Vector EndTangent(Vector edge, Vector neighbor)
-    {
-        var tangent = edge + (edge - neighbor) * 0.35;
-        tangent.Normalize();
-        return tangent;
     }
 }

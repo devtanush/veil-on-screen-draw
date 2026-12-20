@@ -20,11 +20,15 @@ internal sealed class TabletInput
     private readonly UIElement surface;
     private readonly Func<Overlay, Point, int, bool, bool> begin;
     private readonly TabletSamples update;
-    private readonly PointerInfo[] packets = new PointerInfo[64];
+    private PointerInfo[] packets = new PointerInfo[64];
     private Point[] samples = new Point[64];
     private uint? nativeContact;
     private StylusDevice? managedContact;
     private Point last;
+    private Native.PixelRect deviceCoordinates, displayCoordinates;
+    private bool preciseCoordinates;
+    private ulong lastPacketCounter;
+    private uint lastPacketTime;
 
     public TabletInput(Overlay overlay, UIElement surface, Func<Overlay, Point, int, bool, bool> begin, TabletSamples update)
     {
@@ -51,11 +55,16 @@ internal sealed class TabletInput
         {
             if (managedContact is not null || !GetPointerInfo(id, out var first) || first.Type != PointerPen) return false;
             if ((first.Flags & InContact) == 0) return false;
-            var start = first.Pixel.ToPoint();
+            preciseCoordinates = GetPointerDeviceRects(first.SourceDevice, out deviceCoordinates, out displayCoordinates)
+                && deviceCoordinates.Width > 0 && deviceCoordinates.Height > 0
+                && displayCoordinates.Width > 0 && displayCoordinates.Height > 0;
+            var start = PointerPosition(first);
             if (begin(overlay, start, unchecked((int)first.Time), true))
             {
                 nativeContact = id;
                 last = start;
+                lastPacketCounter = first.PerformanceCount;
+                lastPacketTime = first.Time;
                 return true;
             }
             return false;
@@ -70,7 +79,9 @@ internal sealed class TabletInput
         {
             var complete = message == PointerUp || (latest.Flags & (InContact | Canceled)) != InContact;
             var count = ReadNativeHistory(id, latest);
-            last = (latest.Flags & Canceled) == 0 ? latest.Pixel.ToPoint() : last;
+            if ((latest.Flags & Canceled) == 0) last = PointerPosition(latest);
+            lastPacketCounter = latest.PerformanceCount;
+            lastPacketTime = latest.Time;
             update(overlay, samples.AsSpan(0, count), last, complete);
         }
         else if (message == PointerUp)
@@ -83,6 +94,7 @@ internal sealed class TabletInput
     public void Release()
     {
         nativeContact = null;
+        preciseCoordinates = false;
         var device = managedContact;
         managedContact = null;
         if (device?.Captured == surface) device.Capture(null);
@@ -91,6 +103,9 @@ internal sealed class TabletInput
     private int ReadNativeHistory(uint id, PointerInfo latest)
     {
         if (latest.HistoryCount <= 1) return 0;
+        if (latest.HistoryCount > packets.Length && latest.HistoryCount <= 4096)
+            Array.Resize(ref packets, (int)latest.HistoryCount);
+        if (samples.Length < packets.Length) Array.Resize(ref samples, packets.Length);
         var count = (uint)packets.Length;
         if (!GetPointerInfoHistory(id, ref count, packets)) return 0;
         var written = 0;
@@ -98,8 +113,11 @@ internal sealed class TabletInput
         for (var index = Math.Min(packets.Length, (int)count) - 1; index > 0; index--)
         {
             var packet = packets[index];
-            if ((packet.Flags & (InContact | Canceled)) == InContact)
-                samples[written++] = packet.Pixel.ToPoint();
+            if ((packet.Flags & (InContact | Canceled)) != InContact) continue;
+            if (packet.PerformanceCount != 0 && lastPacketCounter != 0
+                ? packet.PerformanceCount <= lastPacketCounter
+                : unchecked((int)(packet.Time - lastPacketTime)) < 0) continue;
+            samples[written++] = PointerPosition(packet);
         }
         return written;
     }
@@ -109,7 +127,7 @@ internal sealed class TabletInput
         if (nativeContact.HasValue || e.StylusDevice.TabletDevice.Type != TabletDeviceType.Stylus) return;
         var positions = e.GetStylusPoints(surface);
         if (positions.Count == 0) return;
-        var start = surface.PointToScreen((Point)positions[0]);
+        var start = PreciseScreenPosition((Point)positions[0]);
         if (!begin(overlay, start, e.Timestamp, true)) return;
         last = start;
         managedContact = e.StylusDevice;
@@ -141,13 +159,34 @@ internal sealed class TabletInput
             return;
         }
         if (samples.Length < count) Array.Resize(ref samples, count);
-        last = surface.PointToScreen((Point)positions[^1]);
+        last = PreciseScreenPosition((Point)positions[^1]);
         for (var index = 0; index < count - 1; index++)
-            samples[index] = surface.PointToScreen((Point)positions[start + index]);
+            samples[index] = PreciseScreenPosition((Point)positions[start + index]);
         update(overlay, samples.AsSpan(0, count - 1), last, complete);
     }
 
     private void Complete() => update(overlay, [], last, true);
+
+    private Point PointerPosition(PointerInfo packet)
+    {
+        var pixel = packet.Pixel.ToPoint();
+        if (!preciseCoordinates) return pixel;
+        var point = new Point(
+            displayCoordinates.Left + (packet.Himetric.X - deviceCoordinates.Left) * (double)displayCoordinates.Width / deviceCoordinates.Width,
+            displayCoordinates.Top + (packet.Himetric.Y - deviceCoordinates.Top) * (double)displayCoordinates.Height / deviceCoordinates.Height);
+        // Drivers can report a different coordinate space. Only use the mapping
+        // when it agrees with Windows' physical position to subpixel precision.
+        return (point - pixel).LengthSquared <= 4 ? point : pixel;
+    }
+
+    private Point PreciseScreenPosition(Point point)
+    {
+        var target = PresentationSource.FromVisual(surface)?.CompositionTarget;
+        if (target is null) return surface.PointToScreen(point);
+        var origin = surface.PointToScreen(new Point(0, 0));
+        var device = target.TransformToDevice.Transform(point);
+        return origin + new Vector(device.X, device.Y);
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct PointerInfo
@@ -164,4 +203,5 @@ internal sealed class TabletInput
 
     [DllImport("user32.dll")] private static extern bool GetPointerInfo(uint pointerId, out PointerInfo info);
     [DllImport("user32.dll")] private static extern bool GetPointerInfoHistory(uint pointerId, ref uint count, [Out] PointerInfo[] history);
+    [DllImport("user32.dll")] private static extern bool GetPointerDeviceRects(nint device, out Native.PixelRect pointerDevice, out Native.PixelRect display);
 }

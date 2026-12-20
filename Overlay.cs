@@ -170,6 +170,9 @@ internal sealed class Overlay : Window
         {
             desktopBounds = new Rect(bounds.Left, bounds.Top, bounds.Width, bounds.Height);
             ClipToBounds = true;
+            SnapsToDevicePixels = false;
+            UseLayoutRounding = false;
+            RenderOptions.SetEdgeMode(this, EdgeMode.Unspecified);
             visuals = new VisualCollection(this) { committed, preview, selection, lasso };
         }
 
